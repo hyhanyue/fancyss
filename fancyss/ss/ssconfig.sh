@@ -5,6 +5,7 @@
 export FSS_BASE_EAGER_NODE_ENV=0
 export FSS_BASE_SKIP_SHUNT_SOURCE=1
 source /koolshare/scripts/ss_base.sh
+. /koolshare/scripts/ss_node_schedule.sh
 unset FSS_BASE_EAGER_NODE_ENV
 unset FSS_BASE_SKIP_SHUNT_SOURCE
 NEW_PATH=$(echo $PATH|tr ':' '\n'|sed '/opt/d;/mmc/d'|awk '!a[$0]++'|tr '\n' ':'|sed '$ s/:$//')
@@ -7169,6 +7170,13 @@ disable_ss() {
 	flush_iptables
 	flush_ipset
 	kill_cron_job
+	if [ -z "$1" ]; then
+		cru d fancyss_node_schedule >/dev/null 2>&1
+		fss_schedule_clear
+	elif [ -n "${FSS_SCHEDULE_APPLY}" ]; then
+		# Let failover take over for the rest of this window after a failed start.
+		fss_schedule_mark "${FSS_SCHEDULE_APPLY}"
+	fi
 	rm -rf /tmp/upload/fancyss_node_name.txt
 	dbus remove ss_basic_tri_reboot_time
 	dbus remove ss_basic_server_resolv
@@ -7182,6 +7190,15 @@ apply_ss() {
 	local shunt_hot_restart="0"
 	local shunt_prev_xray_json=""
 
+	if [ "$1" != "scheduled" ]; then
+		fss_schedule_prepare
+		if [ -s "${FSS_SCHEDULE_TABLE}" ]; then
+			cru a fancyss_node_schedule "* * * * * /bin/sh /koolshare/scripts/ss_node_schedule.sh tick"
+		else
+			cru d fancyss_node_schedule >/dev/null 2>&1
+		fi
+		fss_schedule_select || true
+	fi
 	echo_date ======================= 梅林固件 - 【科学上网】 ========================
 	echo_date
 	if [ "${ss_basic_status}" == "1" ];then
@@ -7284,6 +7301,10 @@ apply_ss() {
 	fi
 	# store current status
 	dbus set ss_basic_status="1"
+	if [ -n "${FSS_SCHEDULE_APPLY}" ]; then
+		fss_schedule_mark "${FSS_SCHEDULE_APPLY}"
+		dbus set ss_heart_beat="1"
+	fi
 	echo_date ------------------------ 【科学上网】 启动完毕 ------------------------
 	FSS_SKIP_XRAY_PORT_CLEANUP=""
 	rm -f "${shunt_prev_xray_json}" >/dev/null 2>&1
@@ -7420,6 +7441,16 @@ stop_ws(){
 # =========================================================================
 
 case $ACTION in
+scheduled_node)
+	# A busy service will check this window on the next minute.
+	exec 1000>"${LOCK_FILE}"
+	flock -n 1000 || exit 0
+	if [ "$(dbus get ss_basic_enable)" = "1" ] && [ "$(dbus get ss_basic_status)" = "1" ] &&
+	   [ "$(dbus get ss_basic_node_schedule_enable)" = "1" ] && fss_schedule_select; then
+		apply_ss scheduled >>"${LOG_FILE}" 2>&1
+	fi
+	unset_lock
+	;;
 start)
 	# start on wan-start
 	set_lock

@@ -27,6 +27,7 @@ purge_fancyss_dbus(){
 }
 
 remove_fancyss_cron(){
+	cru d fancyss_node_schedule >/dev/null 2>&1
 	cru d ssupdate >/dev/null 2>&1
 	cru d ss_reboot >/dev/null 2>&1
 	cru d ssnode >/dev/null 2>&1

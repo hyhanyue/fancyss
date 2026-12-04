@@ -19,6 +19,9 @@
 <link rel="stylesheet" type="text/css" href="/res/softcenter.css">
 <link rel="stylesheet" type="text/css" href="/res/fancyss.css">
 <style type="text/css">
+.node-schedule-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:6px 0;}
+.node-schedule-row input[type=time]{width:96px;}
+.node-schedule-row select{width:auto;max-width:100%;min-width:100px;flex:1;}
 .shunt-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px;padding:0 2px;}
 .shunt-summary-card,.shunt-rule-card,.shunt-fallback-card{position:relative;overflow:hidden;border:1px solid rgba(69,93,120,0.28);border-radius:8px;background:linear-gradient(180deg,rgba(22,30,40,0.96),rgba(15,21,30,0.92));box-shadow:0 10px 22px rgba(0,0,0,0.12),inset 0 1px 0 rgba(255,255,255,0.03);transition:all .2s ease;}
 .shunt-summary-card:hover,.shunt-rule-card:hover,.shunt-fallback-card:hover{background:linear-gradient(180deg,rgba(28,38,48,0.98),rgba(20,28,38,0.94));box-shadow:0 10px 22px rgba(0,0,0,0.15),inset 0 1px 0 rgba(255,255,255,0.05);}
@@ -1642,6 +1645,105 @@ function resolve_node_id_by_identity(identity, allowBlank) {
 		}
 	}
 	return allowBlank ? "" : get_first_node_id();
+}
+function schedule_node_ref(select) {
+	var id = select.val();
+	if (id == "missing") return select.data("saved-ref");
+	return {id: id || "", identity: get_node_identity(id), name: id && confs[id] ? confs[id].name : ""};
+}
+function fill_schedule_nodes(select, ref) {
+	var id = resolve_node_id(ref.id, true);
+	if (ref.identity) {
+		var actual = get_node_identity(id);
+		if (actual != ref.identity) {
+			var sameNode = actual && actual.split("_")[0] == ref.identity.split("_")[0];
+			id = resolve_node_id_by_identity(ref.identity, true) || (sameNode ? id : "");
+		}
+	} else if (id && confs[id].name != ref.name) {
+		id = "";
+	}
+	select.empty().append(new Option("请选择节点", ""));
+	ss_nodes.forEach(function(nodeId) {
+		var node = confs[nodeId];
+		select.append(new Option((node.group ? node.group + " / " : "") + node.name, nodeId));
+	});
+	if (ref.id && !id) {
+		select.append(new Option("节点已失效 · " + (ref.name || "#" + ref.id), "missing"));
+		select.data("saved-ref", ref);
+		id = "missing";
+	}
+	select.val(id || "");
+}
+function add_node_schedule_row(rule) {
+	rule = rule || {};
+	var row = $('<div class="node-schedule-row"></div>');
+	row.append($("<label>开始 </label>").append($('<input type="time" class="schedule-start">').val(rule.start || "")));
+	row.append($("<label>结束 </label>").append($('<input type="time" class="schedule-end">').val(rule.end || "")));
+	var select = $('<select aria-label="目标节点"></select>').appendTo(row);
+	fill_schedule_nodes(select, rule);
+	$('<button type="button" class="ss_btn">删除</button>').on("click", function() { row.remove(); }).appendTo(row);
+	$("#node_schedule_rows").append(row);
+}
+function load_node_schedule() {
+	var rules = [];
+	var saved = db_ss["ss_basic_node_schedule_rules"];
+	E("ss_basic_node_schedule_enable").checked = db_ss["ss_basic_node_schedule_enable"] == "1";
+	$("#node_schedule_rows").empty();
+	$("#node_schedule_message").text("");
+	if (saved) {
+		try {
+			rules = JSON.parse(base64_decode_utf8(saved));
+			if (!Array.isArray(rules)) throw new Error();
+			rules.forEach(add_node_schedule_row);
+		} catch (e) {
+			$("#node_schedule_message").text("已保存的时间表无法读取，请重新设置。");
+		}
+	}
+	$("#node_schedule_editor").toggle(E("ss_basic_node_schedule_enable").checked);
+}
+function node_schedule_error(rules) {
+	var time = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+	function minute(value) {
+		return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+	}
+	var sorted = rules.slice().sort(function(a, b) { return a.start.localeCompare(b.start); });
+	for (var i = 0; i < sorted.length; i++) {
+		var rule = sorted[i], next = sorted[(i + 1) % sorted.length];
+		if (!time.test(rule.start) || (rule.end && !time.test(rule.end))) return "请填写有效的开始和结束时间。";
+		if (!rule.id) return "请为 " + rule.start + " 选择节点。";
+		if (sorted.length > 1 && rule.start == next.start) return rule.start + " 已有切换规则。";
+		if (rule.end) {
+			var length = (minute(rule.end) - minute(rule.start) + 1440) % 1440;
+			var untilNext = (minute(next.start) - minute(rule.start) + 1440) % 1440;
+			if (!length) return "开始和结束时间不能相同。只在该时间点切换时，请留空结束时间。";
+			if (sorted.length > 1 && length > untilNext) return rule.start + " 至 " + rule.end + " 与 " + next.start + " 的规则重叠。";
+		}
+	}
+	return "";
+}
+function collect_node_schedule(fields) {
+	var enabled = E("ss_basic_node_schedule_enable").checked;
+	var rules = [];
+	$("#node_schedule_rows .node-schedule-row").each(function() {
+		var row = $(this), node = schedule_node_ref(row.find("select"));
+		rules.push({start: row.find(".schedule-start").val(), end: row.find(".schedule-end").val(),
+			id: node.id, identity: node.identity, name: node.name});
+	});
+	fields["ss_basic_node_schedule_enable"] = enabled ? "1" : "0";
+	var error = enabled && !rules.length ? "启用节点时间表前，请至少添加一条规则。" : node_schedule_error(rules);
+	var encoded = base64_encode_utf8(JSON.stringify(rules));
+	if (encoded.length > 65515) error = "时间表超过软件中心单个配置项的容量，请减少规则。";
+	if (error) {
+		if (!enabled) return true;
+		if (!E("ss_basic_enable").checked && db_ss["ss_basic_enable"] == "1") {
+			delete fields["ss_basic_node_schedule_enable"];
+			return true;
+		}
+		alert(error);
+		return false;
+	}
+	fields["ss_basic_node_schedule_rules"] = rules.length ? encoded : "";
+	return true;
 }
 function resolve_node_id_with_identity(nodeId, identity, allowBlank) {
 	var resolved = resolve_node_id(nodeId, true);
@@ -6752,6 +6854,7 @@ function get_dbus_data(cb) {
 					generate_node_info();
 					// generate options for node select
 					refresh_options();
+					load_node_schedule();
 					sync_shunt_state_from_dbus();
 					// generate node table
 					refresh_html();
@@ -7002,6 +7105,7 @@ function refresh_options() {
 }
 function save() {
 	var dbus = {};
+	if (!collect_node_schedule(dbus)) return false;
 	var node_sel = resolve_node_id(E("ssconf_basic_node").value);
 	var saveMainPanelNode = false;
 	var shuntDefaultNodeId = "";
@@ -9977,8 +10081,11 @@ function refresh_node_panel(cb) {
 			db_ss = data.result[0];
 			normalize_latency_val();
 			refresh_fss_bundle(function() {
+				var scheduleSelects = $("#node_schedule_rows select");
+				var scheduleRefs = scheduleSelects.map(function() { return schedule_node_ref($(this)); }).get();
 				generate_node_info();
 				refresh_options();
+				scheduleSelects.each(function(i) { fill_schedule_nodes($(this), scheduleRefs[i]); });
 				sync_shunt_state_from_dbus();
 				ss_node_sel();
 				refresh_shunt_ui();
@@ -14256,7 +14363,7 @@ function handle_ss_status_heartbeat(showRefreshPrompt) {
 	dbus_post["ss_heart_beat"] = "0";
 	push_data("dummy_script.sh", "", dbus_post, "2");
 	if (showRefreshPrompt) {
-		layer.confirm('<li>科学上网插件页面需要刷新！</li><br /><li>由于故障转移功能已经在后台切换了节点，为了保证页面显示正确配置！需要刷新此页面！</li><br /><li>确定现在刷新吗？</li>', {
+		layer.confirm('插件已在后台变更运行状态。现在刷新页面以查看当前节点和配置吗？', {
 			time: 3e4,
 			shade: 0.8
 		}, function(index) {
@@ -17583,6 +17690,10 @@ function toggleKeyMask(o, show){
 																{ suffix:'<input type="button" class="ss_btn" style="cursor:pointer;" onclick="upload_ss_backup();" value="恢复配置"/>'},
 															]},											
 															{ td: '<tr><td class="smth" style="font-weight: bold;" colspan="2">定时任务</td></tr>'},
+															{ title: '节点时间表', multi: [
+																{ id:'ss_basic_node_schedule_enable', type:'checkbox', func:'onchange="$(\'#node_schedule_editor\').toggle(this.checked)"', value:false },
+																{ suffix:'<label for="ss_basic_node_schedule_enable">按路由器本地时间每天切换</label><div id="node_schedule_editor" style="display:none"><div id="node_schedule_rows"></div><button type="button" class="ss_btn" onclick="add_node_schedule_row()">添加规则</button><div>结束时间可留空，表示到点切换。结束早于开始表示跨午夜。空档沿用当前节点，手动切换或故障转移保留至下一条规则。</div><div id="node_schedule_message" role="status"></div></div>' }
+															]},
 															{ title: '插件定时重启设定', multi: [
 																{ id:'ss_reboot_check', type:'select', style:'width:auto', func:'v', options:option_rebc, value:'0'},
 																{ id:'ss_basic_week', type:'select', style:'width:auto', css:'re2', options:option_rebw, value:'1'},
