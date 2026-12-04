@@ -1,4 +1,4 @@
-# [fancyss - 科学上网](https://hq450.github.io/fancyss/)
+# [fancyss - 科学上网](https://github.com/hyhanyue/fancyss)
 
 - Fancyss is a project providing tools to across the GFW on asuswrt/merlin based router with software center. 
 - 此项目提供用于asuswrt、asuswrt-merlin为基础的，带软件中心固件（≥384）路由器的科学上网功能。
@@ -110,22 +110,19 @@ fancyss 3.0 当前同时区分“平台包”和“包型”两个维度，选�
 
 ## 插件下载
 
-插件下载有两种方式：
+本仓库基于 [hq450/fancyss](https://github.com/hq450/fancyss)，从 **3.5.32** 开始独立发布。首次从原版迁移，请在软件中心的「离线安装」上传下表中对应的安装包。RT-AC86U 的 full 版选 `fancyss_hnd_v8_full.tar.gz`。
 
-1. 在`packages`目录下，点击tar.gz后缀文件，下载当前最新版本的离线安装包
-2. 在[fancyss_history_package](https://github.com/hq450/fancyss_history_package)项目中，包含**历史版本**和**最新版本**的离线安装包
+安装后，插件内的「检查并更新」会从 `hyhanyue/fancyss` 的 `3.0` 分支读取版本清单，按对应版本标签下载本机的包型。过往版本的安装包保存在各标签的 `packages/` 目录中。[版本标签](https://github.com/hyhanyue/fancyss/tags)
 
-插件离线包下载导航：
-
-| 平台   | 最新full版本下载                                             | 最新lite版本下载                                             | 历史版本下载（包含最新版）                                   |
-| ------ | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| hnd    | [fancyss_hnd_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_hnd_full.tar.gz) | [fancyss_hnd_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_hnd_lite.tar.gz) | [fancyss_hnd](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd) |
-| hnd_v8 | [fancyss_hnd_v8_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_hnd_v8_full.tar.gz)  | [fancyss_hnd_v8_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_hnd_v8_lite.tar.gz)  | [fancyss_hnd_v8](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_hnd_v8) |
-| qca    | [fancyss_qca_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_qca_full.tar.gz) | [fancyss_qca_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_qca_lite.tar.gz) | [fancyss_qca](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_qca) |
-| arm    | [fancyss_arm_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_arm_full.tar.gz) | [fancyss_arm_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_arm_lite.tar.gz) | [fancyss_arm](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_arm) |
-| mtk    | [fancyss_mtk_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_mtk_full.tar.gz) | [fancyss_mtk_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_mtk_lite.tar.gz) | [fancyss_mtk](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_mtk) |
-| ipq32    | [fancyss_ipq32_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_ipq32_full.tar.gz) | [fancyss_ipq32_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_ipq32_lite.tar.gz) | [fancyss_ipq32](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_ipq32) |
-| ipq64    | [fancyss_ipq64_full](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_ipq64_full.tar.gz) | [fancyss_ipq64_lite](https://raw.githubusercontent.com/hq450/fancyss/3.0/packages/fancyss_ipq64_lite.tar.gz) | [fancyss_ipq64](https://github.com/hq450/fancyss_history_package/tree/master/fancyss_ipq64) |
+| 平台 | full | lite |
+| --- | --- | --- |
+| hnd | [fancyss_hnd_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_full.tar.gz) | [fancyss_hnd_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_lite.tar.gz) |
+| hnd_v8 | [fancyss_hnd_v8_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_v8_full.tar.gz) | [fancyss_hnd_v8_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_v8_lite.tar.gz) |
+| qca | [fancyss_qca_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_qca_full.tar.gz) | [fancyss_qca_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_qca_lite.tar.gz) |
+| arm | [fancyss_arm_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_arm_full.tar.gz) | [fancyss_arm_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_arm_lite.tar.gz) |
+| mtk | [fancyss_mtk_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_mtk_full.tar.gz) | [fancyss_mtk_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_mtk_lite.tar.gz) |
+| ipq32 | [fancyss_ipq32_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_ipq32_full.tar.gz) | [fancyss_ipq32_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_ipq32_lite.tar.gz) |
+| ipq64 | [fancyss_ipq64_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_ipq64_full.tar.gz) | [fancyss_ipq64_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_ipq64_lite.tar.gz) |
 
 
 
@@ -187,7 +184,7 @@ tx：华硕天选青色皮肤
 1. 使用 Linux 环境准备仓库，建议带上 submodule 一起拉取
 
    ```bash
-   git clone --recurse-submodules https://github.com/hq450/fancyss.git
+   git clone --recurse-submodules https://github.com/hyhanyue/fancyss.git
    ```
 
 2. 切换到 `3.0` 分支
@@ -203,10 +200,12 @@ tx：华硕天选青色皮肤
    - 二进制版本：`binaries/`
    - geodata 生成脚本：`scripts/`
 
+   每次发布功能改动或修复时，先递增 `fancyss/ss/version` 的版本号（通常末位加一），并在 `Changelog.txt` 记录本次改动。打包后将源码、14 个 release 包和 `packages/version.json.js` 一起提交到 `3.0`，同时发布指向同一提交的 `v<版本号>` 标签。
+
 4. 运行打包脚本
 
    ```bash
-   sh build.sh
+   bash build.sh
    ```
 
 5. 当前 `build.sh` 的实际行为
@@ -214,13 +213,14 @@ tx：华硕天选青色皮肤
    - 会生成 7 个平台各 2 个 `release` 包，共 14 个：`fancyss_<platform>_<full|lite>.tar.gz`
    - 会额外生成 7 个平台的 `full debug` 包：`fancyss_<platform>_full_debug.tar.gz`
    - 生成完成后会同时更新 `packages/version.json.js`
+   - 发布前运行 `python3 tests/release.py --previous-version <上次版本号>`，检查版本递增、14 个安装包及各自的校验值
 
 6. 如果你只想打某个平台、某种包型，或者不想同时生成 debug 包，直接修改 [build.sh](./build.sh) 里的 `make()` 即可
 
 ## 相关链接
 
-- **fancyss 3.0 更新日志**：https://github.com/hq450/fancyss/blob/3.0/Changelog.txt
-- **fancyss 历史离线包**：https://github.com/hq450/fancyss_history_package
+- **fancyss 3.0 更新日志**：https://github.com/hyhanyue/fancyss/blob/3.0/Changelog.txt
+- **fancyss 历史离线包**：https://github.com/hyhanyue/fancyss/tags
 - **geotool**：https://github.com/hq450/geotool
 - **xapi-tool**：https://github.com/hq450/xapi-tool
 - **官改/梅改固件下载【网方网站】**：https://www.koolcenter.com
@@ -228,7 +228,7 @@ tx：华硕天选青色皮肤
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=hq450/fancyss&type=Date)](https://star-history.com/#hq450/fancyss&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=hyhanyue/fancyss&type=Date)](https://star-history.com/#hyhanyue/fancyss&Date)
 
 [^1]: RT-AC86U从384_81918_koolshare固件版本开始，使用的是asuswrt风格ui，而不是rog风格。
 [^2]: RT-AX89X采用的SoC为ipq8074/ipq8074A，支持64位系统，但是其固件是32位系统。

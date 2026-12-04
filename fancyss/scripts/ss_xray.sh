@@ -3,6 +3,7 @@
 # fancyss script for asuswrt/merlin based router with software center
 
 source /koolshare/scripts/base.sh
+. /koolshare/scripts/ss_release.sh
 eval $(dbus export ss_basic_)
 alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y%m%d\ %X)】:'
 run(){
@@ -12,7 +13,7 @@ run_bg(){
 	env -i PATH=${PATH} "$@" >/dev/null 2>&1 &
 }
 XRAY_CONFIG_FILE="/koolshare/ss/xray.json"
-url_main="https://raw.githubusercontent.com/hq450/fancyss/3.0/binaries/xray"
+url_main="${FANCYSS_RELEASE_BRANCH}/binaries/xray"
 
 # arm hnd hnd_v8 qca mtk
 pkg_arch=$(dbus get ss_basic_pkg_arch)
@@ -21,16 +22,10 @@ case $pkg_arch in
 arm)
 	ARCH=armv5
 	;;
-hnd)
+hnd|qca|ipq32)
 	ARCH=armv7
 	;;
-hnd_v8)
-	ARCH=arm64
-	;;
-qca)
-	ARCH=armv7
-	;;
-mtk)
+hnd_v8|mtk|ipq64)
 	ARCH=arm64
 	;;
 esac
@@ -48,11 +43,11 @@ get_latest_version(){
 	curl --connect-timeout 8 -s ${url_main}/${VERSION_FILE}.txt > /tmp/xray_latest_info.txt
 	if [ "$?" == "0" ];then
 		if [ -z "$(cat /tmp/xray_latest_info.txt)" ];then
-			echo_date "获取Xray最新版本信息失败！使用备用服务器检测！"
+			echo_date "无法读取 ${FANCYSS_RELEASE_REPO} 的 Xray 版本信息。"
 			failed_warning_xray
 		fi
 		if [ -n "$(cat /tmp/xray_latest_info.txt|grep 404)" ];then
-			echo_date "获取Xray最新版本信息失败！使用备用服务器检测！"
+			echo_date "无法读取 ${FANCYSS_RELEASE_REPO} 的 Xray 版本信息。"
 			failed_warning_xray
 		fi
 		XVERSION=$(cat /tmp/xray_latest_info.txt | sed 's/v//g')
@@ -80,7 +75,7 @@ get_latest_version(){
 			echo_date "Xray已安装版本号等于更新版本，退出更新程序!"
 		fi
 	else
-		echo_date "获取Xray最新版本信息失败！使用备用服务器检测！"
+		echo_date "无法读取 ${FANCYSS_RELEASE_REPO} 的 Xray 版本信息。"
 		failed_warning_xray
 	fi
 }

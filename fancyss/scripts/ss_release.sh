@@ -1,0 +1,5 @@
+#!/bin/sh
+
+FANCYSS_RELEASE_REPO="hyhanyue/fancyss"
+FANCYSS_RELEASE_RAW="https://raw.githubusercontent.com/${FANCYSS_RELEASE_REPO}"
+FANCYSS_RELEASE_BRANCH="${FANCYSS_RELEASE_RAW}/3.0"

@@ -7,6 +7,8 @@ DESCRIPTION="科学上网"
 HOME_URL=Module_shadowsocks.asp
 CURR_PATH="$( cd "$( dirname "$BASH_SOURCE[0]" )" && pwd )"
 
+. "${CURR_PATH}/fancyss/scripts/ss_release.sh"
+
 cp_rules(){
 	local target=${CURR_PATH}/fancyss/ss/rules/
 	cp -rf ${CURR_PATH}/rules_ng/gfwlist.gz ${target}
@@ -543,30 +545,6 @@ build_pkg() {
 	fi
 }
 
-do_backup(){
-	if [ "${CURR_PATH}/../fancyss_history_package" ];then
-		local platform=$1
-		local pkgtype=$2
-		local release_type=$3
-		if [ ${release_type} == "release" ];then
-			cd ${CURR_PATH}
-			HISTORY_DIR="${CURR_PATH}/../fancyss_history_package/fancyss_${platform}"
-			mkdir -p ${HISTORY_DIR}
-			# backup latested package after pack
-			local backup_version=${VERSION}
-			local backup_tar_md5=${md5value}
-			
-			echo "备份：fancyss_${platform}_${pkgtype}_${backup_version}.tar.gz"
-			cp ${CURR_PATH}/packages/fancyss_${platform}_${pkgtype}.tar.gz ${HISTORY_DIR}/fancyss_${platform}_${pkgtype}_${backup_version}.tar.gz
-			sed -i "/fancyss_${platform}_${pkgtype}_${backup_version}/d" ${HISTORY_DIR}/md5sum.txt
-			if [ ! -f ${HISTORY_DIR}/md5sum.txt ];then
-				touch ${HISTORY_DIR}/md5sum.txt
-			fi
-			echo ${backup_tar_md5} fancyss_${platform}_${pkgtype}_${backup_version}.tar.gz >> ${HISTORY_DIR}/md5sum.txt
-		fi
-	fi
-}
-
 papare(){
 	cp_rules
 	prepare_geodata_assets || exit 1
@@ -577,6 +555,7 @@ papare(){
 	cat >${CURR_PATH}/packages/version_tmp.json.js <<-EOF
 	{
 	"name":"fancyss"
+	,"repository":"${FANCYSS_RELEASE_REPO}"
 	,"version":"${VERSION}"
 	EOF
 }
@@ -591,9 +570,6 @@ finish(){
 pack(){
 	gen_folder $1 $2 $3
 	build_pkg $1 $2 $3
-	if [ "$3" == "release" ];then
-		do_backup  $1 $2 $3
-	fi
 	rm -rf ${CURR_PATH}/shadowsocks/
 }
 
@@ -604,7 +580,6 @@ make(){
 	pack hnd lite release
 	pack hnd_v8 full release
 	pack hnd_v8 lite release
-	pack hnd lite release
 	pack qca full release
 	pack qca lite release
 	pack arm full release
