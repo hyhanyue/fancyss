@@ -1,0 +1,415 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -16,6 +16,10 @@
+ - 默认 `--insecure` 关闭 CA 校验以兼容现有订阅节点；受 Zig TLS API 限制，带 SNI 时仍可能触发主机名校验，遇到证书主机名不匹配会自动退回不发送 SNI 重连；可用 `--verify` 启用系统 CA 校验和严格主机名校验；
+ - 会解析但暂不应用服务端下发的 padding scheme 更新。
+ 
++使用自签名证书时，可用 `--cert-sha256 HEX` 或 AnyTLS URI 查询字段 `pcs=HEX` 固定服务器叶证书。HEX 为整张叶证书 DER 的 64 位十六进制 SHA-256。固定值优先于 `--insecure`，SNI 仍可用于服务端路由；换发证书后需要更新固定值。构建使用官方 Zig 0.15.2；构建脚本在缓存中扩展该版本的 TLS 握手验证器。可用 `python3 tests/cert_pin.py /path/to/native/anytls-zig` 执行真实 TLS 1.2、1.3 正反回归。
++
++ARMv5TE 发行包使用 `arm926ej_s` 和 Linux 内核辅助页的原子操作。构建使用 Debian Bookworm 的 `libgcc-12-dev-armel-cross`（`12.2.0-14cross1`）中静态归档的 `linux-atomic.o`。在 Debian 安装该包即可使用原发行脚本；也可将 `ARMEL_LIBGCC` 指向解包后的 `usr/lib/gcc-cross/arm-linux-gnueabi/12/libgcc.a`。发布使用的 deb 包 SHA-256 为 `47c4ee472e3a25ca43e2a7d66deac974dc68ebc88719eeaed78c374218ab3af2`，对象 SHA-256 为 `09daf32264c749a927affe61f9b24d7e69a7f824644a7a1272207d81867e6d7a`。[Debian 包与校验和](https://packages.debian.org/bookworm/all/libgcc-12-dev-armel-cross/download)
++
+ 常用命令：
+ 
+ ```sh
+diff --git a/VERSION b/VERSION
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.1.6
++0.1.6-fancyss.1
+diff --git a/build.zig b/build.zig
+--- a/build.zig
++++ b/build.zig
+@@ -1,4 +1,40 @@
+ const std = @import("std");
++
++// Zig 0.15.2 validates the leaf and handshake signatures inside Client.init
++// but has no peer-certificate callback. Specialize that verifier in the build
++// cache, leaving the installed compiler and the record layer unchanged.
++fn pinnedTls(b: *std.Build) std.Build.LazyPath {
++    const std_tls = b.graph.zig_lib_directory.handle.readFileAlloc(b.allocator, "std/crypto/tls/Client.zig", 200_000) catch
++        @panic("cannot read Zig TLS client");
++    var digest: [32]u8 = undefined;
++    std.crypto.hash.sha2.Sha256.hash(std_tls, &digest, .{});
++    if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), "3d87bd34e6e2a326d910a842bf5b5596d3bb02d0791a3283e313b5e6cc8eb020"))
++        @panic("unrecognized TLS client; use the verified Zig 0.15.2 distribution");
++
++    const edits = .{
++        .{ "const std = @import(\"../../std.zig\");", "const std = @import(\"std\");" },
++        .{ "        bundle: Certificate.Bundle,", "        bundle: Certificate.Bundle,\n        pinned_leaf_sha256: [32]u8," },
++        .{ ".explicit => try subject.verifyHostName(host),", ".explicit => if (options.ca != .pinned_leaf_sha256) try subject.verifyHostName(host)," },
++        .{
++            "                            switch (options.ca) {",
++            \\                            switch (options.ca) {
++            \\                                .pinned_leaf_sha256 => |expected| {
++            \\                                    if (cert_index != 0) return error.TlsCertificateNotVerified;
++            \\                                    var actual: [32]u8 = undefined;
++            \\                                    crypto.hash.sha2.Sha256.hash(certd.buf, &actual, .{});
++            \\                                    if (!crypto.timing_safe.eql([32]u8, actual, expected))
++            \\                                        return error.TlsCertificateNotVerified;
++            \\                                    handshake_state = .trust_chain_established;
++            \\                                    break :cert;
++            \\                                },
++        },
++    };
++    var code: []const u8 = std_tls;
++    inline for (edits) |edit| {
++        code = std.mem.replaceOwned(u8, b.allocator, code, edit[0], edit[1]) catch @panic("out of memory");
++    }
++    return b.addWriteFiles().add("PinnedTlsClient.zig", code);
++}
+ 
+ pub fn build(b: *std.Build) void {
+     const target = b.standardTargetOptions(.{});
+@@ -17,6 +53,9 @@
+         .strip = optimize != .Debug,
+     });
+     root_module.addOptions("build_options", options);
++    root_module.addAnonymousImport("pinned_tls", .{ .root_source_file = pinnedTls(b) });
++    if (b.option([]const u8, "armv5-atomics", "Path to GCC armel linux-atomic.o for pre-ARMv6 Linux")) |path|
++        root_module.addObjectFile(.{ .cwd_relative = path });
+ 
+     const exe = b.addExecutable(.{
+         .name = "anytls-zig",
+diff --git a/scripts/build-release.sh b/scripts/build-release.sh
+--- a/scripts/build-release.sh
++++ b/scripts/build-release.sh
+@@ -149,8 +149,18 @@
+     local output="$OUT_DIR/anytls-zig-v${VERSION}-linux-$name"
+     local local_cache_dir="$LOCAL_CACHE_BASE/$name"
+     local upx_bin=""
++    local extra_flags=()
+ 
+     mkdir -p "$OUT_DIR" "$local_cache_dir" "$GLOBAL_CACHE_DIR"
++    if [[ "$name" == armv5te ]]; then
++        local obj="${ARMV5_ATOMICS:-$local_cache_dir/linux-atomic.o}"
++        if [[ ! -s "$obj" ]]; then
++            local libgcc="${ARMEL_LIBGCC:-/usr/lib/gcc-cross/arm-linux-gnueabi/12/libgcc.a}"
++            [[ -r "$libgcc" ]] || { echo "Set ARMEL_LIBGCC or ARMV5_ATOMICS for ARMv5TE; see README.md" >&2; exit 1; }
++            "$ZIG_BIN" ar p "$libgcc" linux-atomic.o > "$obj"
++        fi
++        extra_flags+=("-Darmv5-atomics=$obj")
++    fi
+     rm -f "$output"
+     rm -rf "$ROOT_DIR/zig-out"
+ 
+@@ -160,7 +170,7 @@
+     "$ZIG_BIN" build \
+         -Dtarget="$zig_target" \
+         -Dcpu="$cpu" \
+-        -Doptimize=ReleaseSmall
++        -Doptimize=ReleaseSmall "${extra_flags[@]}"
+ 
+     cp -f "$ROOT_DIR/zig-out/bin/anytls-zig" "$output"
+ 
+@@ -234,7 +244,7 @@
+ for target in "${TARGETS[@]}"; do
+     case "$target" in
+         x86_64) build_target x86_64 x86_64-linux-musl baseline ;;
+-        armv5te) build_target armv5te arm-linux-musleabi arm1176jzf_s ;;
++        armv5te) build_target armv5te arm-linux-musleabi arm926ej_s ;;
+         armv7a) build_target armv7a arm-linux-musleabi mpcorenovfp ;;
+         armv7hf) build_target armv7hf arm-linux-musleabihf cortex_a9 ;;
+         aarch64) build_target aarch64 aarch64-linux-musl generic ;;
+diff --git a/src/main.zig b/src/main.zig
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -5,7 +5,7 @@
+ const Allocator = std.mem.Allocator;
+ const Sha256 = std.crypto.hash.sha2.Sha256;
+ const Md5 = std.crypto.hash.Md5;
+-const TlsClient = std.crypto.tls.Client;
++const TlsClient = @import("pinned_tls");
+ 
+ const version = build_options.version;
+ const client_name = "anytls-zig/" ++ version;
+@@ -52,6 +52,7 @@
+     sni: []const u8 = "",
+     password: []const u8 = "",
+     insecure: bool = true,
++    cert_sha256: ?[Sha256.digest_length]u8 = null,
+ };
+ 
+ const SocksTarget = struct {
+@@ -74,32 +75,34 @@
+     ca_bundle: ?std.crypto.Certificate.Bundle = null,
+     write_mutex: std.Thread.Mutex = .{},
+ 
+-    fn connect(allocator: Allocator, server_host: []const u8, server_port: u16, sni: []const u8, insecure: bool) !*TlsConn {
+-        const tls_host = tlsHost(server_host, sni);
+-        if (insecure and insecure_sni_disabled.load(.acquire)) {
+-            return try connectWithTlsHost(allocator, server_host, server_port, "", insecure);
+-        }
+-        if (insecure and tls_host.len > 0) {
+-            return connectWithTlsHost(allocator, server_host, server_port, tls_host, insecure) catch |err| switch (err) {
++    fn connect(allocator: Allocator, cfg: Config) !*TlsConn {
++        const tls_host = tlsHost(cfg.server_host, cfg.sni);
++        if (cfg.cert_sha256 != null or !cfg.insecure)
++            return connectWithTlsHost(allocator, cfg, tls_host);
++        if (insecure_sni_disabled.load(.acquire)) {
++            return try connectWithTlsHost(allocator, cfg, "");
++        }
++        if (tls_host.len > 0) {
++            return connectWithTlsHost(allocator, cfg, tls_host) catch |err| switch (err) {
+                 error.CertificateHostMismatch => {
+                     std.log.warn("TLS certificate host mismatch for SNI {s}, retrying without SNI in insecure mode", .{tls_host});
+                     insecure_sni_disabled.store(true, .release);
+-                    return try connectWithTlsHost(allocator, server_host, server_port, "", insecure);
++                    return try connectWithTlsHost(allocator, cfg, "");
+                 },
+                 else => return err,
+             };
+         }
+-        return try connectWithTlsHost(allocator, server_host, server_port, tls_host, insecure);
+-    }
+-
+-    fn connectWithTlsHost(allocator: Allocator, server_host: []const u8, server_port: u16, tls_host: []const u8, insecure: bool) !*TlsConn {
++        return try connectWithTlsHost(allocator, cfg, tls_host);
++    }
++
++    fn connectWithTlsHost(allocator: Allocator, cfg: Config, tls_host: []const u8) !*TlsConn {
+         const self = try allocator.create(TlsConn);
+         errdefer allocator.destroy(self);
+ 
+         self.* = undefined;
+         self.write_mutex = .{};
+         self.ca_bundle = null;
+-        self.stream = try std.net.tcpConnectToHost(allocator, server_host, server_port);
++        self.stream = try std.net.tcpConnectToHost(allocator, cfg.server_host, cfg.server_port);
+         errdefer self.stream.close();
+ 
+         const tls_read_buffer = try allocator.alloc(u8, TlsClient.min_buffer_len * 2);
+@@ -114,7 +117,7 @@
+         self.stream_reader = self.stream.reader(socket_read_buffer);
+         self.stream_writer = self.stream.writer(tls_write_buffer);
+ 
+-        if (!insecure) {
++        if (cfg.cert_sha256 == null and !cfg.insecure) {
+             self.ca_bundle = .{};
+             try self.ca_bundle.?.rescan(allocator);
+         }
+@@ -125,7 +128,7 @@
+             &self.stream_writer.interface,
+             .{
+                 .host = if (tls_host.len > 0) .{ .explicit = tls_host } else .no_verification,
+-                .ca = if (insecure) .no_verification else .{ .bundle = self.ca_bundle.? },
++                .ca = if (cfg.cert_sha256) |pin| .{ .pinned_leaf_sha256 = pin } else if (cfg.insecure) .no_verification else .{ .bundle = self.ca_bundle.? },
+                 .read_buffer = tls_read_buffer,
+                 .write_buffer = socket_write_buffer,
+                 .allow_truncation_attacks = true,
+@@ -179,6 +182,7 @@
+         \\  -sni VALUE              TLS SNI
+         \\  --insecure              Disable CA verification, default
+         \\  --verify                Enable system CA and host verification
++        \\  --cert-sha256 HEX       Authenticate the exact DER leaf certificate (64 hex digits)
+         \\  --version, version      Show version
+         \\  -h, --help              Show help
+         \\
+@@ -199,6 +203,16 @@
+         std.ascii.eqlIgnoreCase(value, "true") or
+         std.ascii.eqlIgnoreCase(value, "yes") or
+         std.ascii.eqlIgnoreCase(value, "on");
++}
++
++fn setCertPin(cfg: *Config, hex: []const u8) !void {
++    if (hex.len != Sha256.digest_length * 2) return error.InvalidCertificatePin;
++    var pin: [Sha256.digest_length]u8 = undefined;
++    _ = std.fmt.hexToBytes(&pin, hex) catch return error.InvalidCertificatePin;
++    if (cfg.cert_sha256) |prev| {
++        if (!std.mem.eql(u8, &prev, &pin)) return error.ConflictingCertificatePins;
++    }
++    cfg.cert_sha256 = pin;
+ }
+ 
+ fn queryValue(query: []const u8, key: []const u8) []const u8 {
+@@ -266,6 +280,12 @@
+         if (sni.len > 0) cfg.sni = try dupPercentDecoded(allocator, sni);
+         const insecure = queryValue(query, "insecure");
+         if (insecure.len > 0) cfg.insecure = parseBool(insecure);
++        var pairs = std.mem.splitScalar(u8, query, '&');
++        while (pairs.next()) |pair| {
++            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
++            if (std.mem.eql(u8, pair[0..eq], "pcs"))
++                try setCertPin(cfg, if (eq == pair.len) "" else pair[eq + 1 ..]);
++        }
+     }
+ }
+ 
+@@ -314,6 +334,8 @@
+             cfg.insecure = true;
+         } else if (std.mem.eql(u8, arg, "--verify")) {
+             cfg.insecure = false;
++        } else if (std.mem.eql(u8, arg, "--cert-sha256")) {
++            try setCertPin(&cfg, args.next() orelse dieUsage());
+         } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "version") or std.mem.eql(u8, arg, "-V")) {
+             try std.fs.File.stdout().writeAll(version ++ "\n");
+             std.process.exit(0);
+@@ -513,7 +535,7 @@
+         std.log.info("proxy target atyp={} port={}", .{ target.atyp, target.port });
+     }
+ 
+-    const remote = try TlsConn.connect(allocator, cfg.server_host, cfg.server_port, cfg.sni, cfg.insecure);
++    const remote = try TlsConn.connect(allocator, cfg);
+     defer remote.close(allocator);
+     try writeAuth(remote, cfg.password);
+     const settings = try makeSettings(allocator);
+@@ -593,7 +615,7 @@
+     const listen_addr = try std.net.Address.parseIp(cfg.listen_host, cfg.listen_port);
+     var server = try listen_addr.listen(.{ .reuse_address = true });
+     defer server.deinit();
+-    std.log.info("{s} listening {s}:{} => {s}:{} sni={s} insecure={}", .{ client_name, cfg.listen_host, cfg.listen_port, cfg.server_host, cfg.server_port, cfg.sni, cfg.insecure });
++    std.log.info("{s} listening {s}:{} => {s}:{} sni={s} verify={s}", .{ client_name, cfg.listen_host, cfg.listen_port, cfg.server_host, cfg.server_port, cfg.sni, if (cfg.cert_sha256 != null) @as([]const u8, "leaf-sha256") else if (cfg.insecure) "disabled" else "system-ca" });
+ 
+     var connection_pool: std.Thread.Pool = undefined;
+     try connection_pool.init(.{
+diff --git a/tests/cert_pin.py b/tests/cert_pin.py
+new file mode 100644
+--- /dev/null
++++ b/tests/cert_pin.py
+@@ -0,0 +1,145 @@
++"""Exercise the built AnyTLS SOCKS client against a local TLS/AnyTLS peer."""
++
++import hashlib
++import socket
++import ssl
++import struct
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++from pathlib import Path
++
++
++def readn(sock, n):
++    buf = bytearray()
++    while len(buf) < n:
++        chunk = sock.recv(n - len(buf))
++        if not chunk:
++            raise EOFError
++        buf.extend(chunk)
++    return bytes(buf)
++
++
++def listener():
++    sock = socket.socket()
++    sock.bind(("127.0.0.1", 0))
++    sock.listen()
++    return sock
++
++
++def probe(binary, folder, cert, params, version, success, sni="route.example"):
++    password = (folder / "pass").read_bytes().strip()
++    snis, auth, errors = [], [], []
++    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++    ctx.minimum_version = ctx.maximum_version = version
++    ctx.load_cert_chain(folder / cert, folder / "key.pem")
++    ctx.set_servername_callback(lambda _, name, __: snis.append(name))
++
++    def handle(raw):
++        try:
++            with raw, ctx.wrap_socket(raw, server_side=True) as tls:
++                auth.append(readn(tls, 32))
++                readn(tls, struct.unpack("!H", readn(tls, 2))[0])
++                while True:
++                    cmd, stream, size = struct.unpack("!BIH", readn(tls, 7))
++                    packet = readn(tls, size)
++                    if cmd == 2 and stream == 1 and packet == b"pin-check":
++                        tls.sendall(struct.pack("!BIH", 2, 1, 5) + b"reply")
++                        return
++        except (EOFError, OSError) as error:
++            if success:
++                errors.append(str(error) or type(error).__name__)
++
++    with listener() as tls_listener, listener() as allocated:
++        proxy_port = allocated.getsockname()[1]
++        allocated.close()
++        tls_port = tls_listener.getsockname()[1]
++        params = [arg.replace("{port}", str(tls_port)) for arg in params]
++        with subprocess.Popen([binary, "-l", f"127.0.0.1:{proxy_port}", "-server", f"127.0.0.1:{tls_port}",
++                               "--password-file", str(folder / "pass"), "-sni", sni,
++                               *params], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as client:
++            try:
++                deadline = time.monotonic() + 5
++                while True:
++                    try:
++                        proxy = socket.create_connection(("127.0.0.1", proxy_port), timeout=3)
++                        break
++                    except ConnectionRefusedError:
++                        if client.poll() is not None or time.monotonic() >= deadline:
++                            raise RuntimeError("client did not start")
++                        time.sleep(.03)
++                with proxy:
++                    proxy.sendall(b"\x05\x01\x00")
++                    assert readn(proxy, 2) == b"\x05\x00"
++                    proxy.sendall(b"\x05\x01\x00\x01\x7f\x00\x00\x01\x00\x50")
++                    tls_listener.settimeout(3)
++                    raw, _ = tls_listener.accept()
++                    raw.settimeout(3)
++                    worker = threading.Thread(target=handle, args=(raw,))
++                    worker.start()
++                    if success:
++                        assert readn(proxy, 10)[:2] == b"\x05\x00"
++                        proxy.sendall(b"pin-check")
++                        assert readn(proxy, 5) == b"reply"
++                    else:
++                        assert proxy.recv(1) == b""
++                    worker.join(4)
++                    assert not worker.is_alive() and not errors
++                tls_listener.setblocking(False)
++                try:
++                    extra, _ = tls_listener.accept()
++                except BlockingIOError:
++                    pass
++                else:
++                    extra.close()
++                    raise AssertionError("an extra TLS probe or retry was attempted")
++            except Exception:
++                client.terminate()
++                client.wait(timeout=5)
++                print(client.stderr.read().decode(errors="replace"), errors, file=sys.stderr)
++                raise
++            finally:
++                client.terminate()
++                client.wait(timeout=5)
++        assert snis == [sni]
++        assert auth == ([hashlib.sha256(password).digest()] if success else [])
++
++
++def run(binary):
++    with tempfile.TemporaryDirectory() as tmp:
++        folder = Path(tmp)
++        (folder / "pass").write_text("local-test-only\n")
++        def openssl(*args):
++            subprocess.run(["openssl", *args], cwd=folder, check=True, stdin=subprocess.DEVNULL,
++                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++        # Zig 0.15.2 advertises ECDHE_RSA for its TLS 1.2 cipher suites.
++        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
++                "-subj", "/CN=private-leaf.example", "-keyout", "key.pem", "-out", "leaf.pem",
++                "-addext", "subjectAltName=DNS:private-leaf.example")
++        # Issue a second certificate with precisely the same key but different DER.
++        openssl("req", "-new", "-key", "key.pem", "-subj", "/CN=private-leaf.example", "-out", "renew.csr")
++        openssl("x509", "-req", "-in", "renew.csr", "-signkey", "key.pem", "-days", "1", "-set_serial", "25",
++                "-out", "renewed.pem")
++        leaf = hashlib.sha256(ssl.PEM_cert_to_DER_cert((folder / "leaf.pem").read_text())).hexdigest()
++        for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
++            probe(binary, folder, "leaf.pem", ["--verify", "--cert-sha256", leaf.upper()], version, True)
++            probe(binary, folder, "leaf.pem", ["--cert-sha256", "0" * 64, "--insecure"], version, False)
++            probe(binary, folder, "renewed.pem", ["--cert-sha256", leaf], version, False)
++            print(version.name + ": correct leaf forwarded data; wrong pin and reissued leaf sent no authentication")
++        version = ssl.TLSVersion.TLSv1_3
++        uri = "anytls://local-test-only@127.0.0.1:{port}/?pcs=" + leaf + "&sni=route.example&insecure=1"
++        probe(binary, folder, "leaf.pem", ["--server-uri", uri], version, True)
++        probe(binary, folder, "leaf.pem", ["--verify"], version, False, sni="private-leaf.example")
++        probe(binary, folder, "leaf.pem", ["--insecure"], version, True, sni="private-leaf.example")
++        for args in (["--cert-sha256", "f" * 63], ["--cert-sha256", "x" * 64], ["--cert-sha256"],
++                     ["--server-uri", "anytls://x@127.0.0.1:1/?pcs="],
++                     ["--server-uri", "anytls://x@127.0.0.1:1/?pcs=" + leaf, "--cert-sha256", "0" * 64]):
++            result = subprocess.run([binary, "-server", "127.0.0.1:1", "--password-file", str(folder / "pass"),
++                                     *args], timeout=2, capture_output=True)
++            assert result.returncode != 0, "invalid pin accepted"
++
++
++if __name__ == "__main__":
++    run(str(Path(sys.argv[1]).resolve()))

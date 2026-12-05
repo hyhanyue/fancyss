@@ -27,7 +27,7 @@ WT_BATCH_ACTIVE=0
 WT_BATCH_FINALIZED=0
 WT_BATCH_ABORT_REASON=""
 WT_WEBTEST_CACHE_REV="1"
-WT_WEBTEST_CACHE_GEN_REV="20260601_1"
+WT_WEBTEST_CACHE_GEN_REV="${FSS_WEBTEST_CACHE_GEN_REV}"
 WT_WEBTEST_CACHE_LOCK="/tmp/fss_webtest_cache.lock"
 WT_WEBTEST_CACHE_STATE_DIR="/tmp/fancyss_cache_state"
 WT_WEBTEST_CACHE_STATE_FILE="${WT_WEBTEST_CACHE_STATE_DIR}/webtest.state"
@@ -146,6 +146,7 @@ wt_try_node_tool_webtest_cache() {
 	[ -f "${ids_file}" ] || return 1
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" warm-cache --webtest --effective --ids-file "${ids_file}" >/dev/null 2>&1 || return 1
+	[ "$(wt_webtest_cache_global_meta_get gen_rev)" = "${WT_WEBTEST_CACHE_GEN_REV}" ] || return 1
 	wt_cache_log "ℹ️通过node-tool构建/复用webtest节点配置缓存。"
 	wt_log_node_tool_webtest_summary
 	return 0
@@ -156,6 +157,7 @@ wt_try_node_tool_webtest_cache_all() {
 
 	node_tool="$(wt_pick_node_tool 2>/dev/null)" || return 1
 	"${node_tool}" warm-cache --webtest --effective >/dev/null 2>&1 || return 1
+	[ "$(wt_webtest_cache_global_meta_get gen_rev)" = "${WT_WEBTEST_CACHE_GEN_REV}" ] || return 1
 	wt_cache_log "ℹ️通过node-tool构建/复用webtest节点配置缓存。"
 	wt_log_node_tool_webtest_summary
 	return 0
@@ -3494,6 +3496,7 @@ test_13_at(){
 	local anytls_server=""
 	local anytls_port=""
 	local anytls_pass=""
+	local anytls_pcs=""
 	local anytls_sni=""
 	local anytls_ai=""
 	local sni_arg=""
@@ -3521,7 +3524,12 @@ test_13_at(){
 		anytls_port=$(wt_node_get_plain anytls_port "${nu}")
 		anytls_pass=$(wt_node_get_plain anytls_pass "${nu}")
 		anytls_sni=$(wt_node_get_plain anytls_sni "${nu}")
+		anytls_pcs=$(wt_node_get_plain anytls_pcs "${nu}")
 		anytls_ai=$(wt_node_get_plain anytls_ai "${nu}")
+		verify_arg=$(fss_anytls_verify_args "${anytls_pcs}" "${anytls_ai}") || {
+			wt_mark_failed_result "${nu}"
+			continue
+		}
 		[ -n "${anytls_server}" -a -n "${anytls_pass}" ] || {
 			wt_mark_failed_result "${nu}"
 			continue
@@ -3537,15 +3545,10 @@ test_13_at(){
 		printf '%s' "${anytls_pass}" > "${pass_file}"
 		sni_arg=""
 		[ -n "${anytls_sni}" ] && sni_arg=" -sni $(wt_shell_quote "${anytls_sni}")"
-		if [ "${anytls_ai}" = "1" ]; then
-			verify_arg=" --insecure"
-		else
-			verify_arg=" --verify"
-		fi
 		pid_file="${TMP2}/pids/anytls_${nu}.pid"
 		start_script="${hooks_dir}/${nu}.start.sh"
 		stop_script="${hooks_dir}/${nu}.stop.sh"
-		wt_write_pid_hook_scripts "${start_script}" "${stop_script}" "${pid_file}" "\"/koolshare/bin/anytls-zig\" -server $(wt_shell_quote "${server_addr}") --password-file $(wt_shell_quote "${pass_file}") -l $(wt_shell_quote "127.0.0.1:${socks5_port}")${sni_arg}${verify_arg}" || continue
+		wt_write_pid_hook_scripts "${start_script}" "${stop_script}" "${pid_file}" "\"/koolshare/bin/anytls-zig\" -server $(wt_shell_quote "${server_addr}") --password-file $(wt_shell_quote "${pass_file}") -l $(wt_shell_quote "127.0.0.1:${socks5_port}")${sni_arg} ${verify_arg}" || continue
 		wt_append_protocol_target_row "${targets_file}" "${valid_nodes_file}" "${nu}" "${socks5_port}" "${start_script}" "${stop_script}" "${socks5_port}" "5000" || continue
 	done < "${file_path}"
 	[ -s "${targets_file}" ] || return 0

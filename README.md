@@ -114,6 +114,10 @@ fancyss 3.0 当前同时区分“平台包”和“包型”两个维度，选�
 
 安装后，插件内的「检查并更新」会从 `hyhanyue/fancyss` 的 `3.0` 分支读取版本清单，按对应版本标签下载本机的包型。过往版本的安装包保存在各标签的 `packages/` 目录中。[版本标签](https://github.com/hyhanyue/fancyss/tags)
 
+从 **3.5.33 Full** 起，AnyTLS 订阅可携带 `pcs` 参数，值为叶证书 DER 的 SHA-256 指纹，用 64 个十六进制字符表示。升级后重新同步订阅即可导入。插件使用该指纹校验实际连接，即使订阅配置开启了“允许不安全”也会校验。服务端更换证书后需要刷新订阅获取新指纹。
+
+重建这三个原生工具时，在 Linux 上使用 Zig 0.15.2，先执行 `git submodule update --init tool/anytls-zig tool/sub-tool tool/node-tool`。ARMv5TE 目标另需 Debian Bookworm 的 `libgcc-12-dev-armel-cross`，也可通过 `ARMEL_LIBGCC` 指定对应的 `libgcc.a`。随后运行 `bash scripts/build_anytls_pins.sh` 并照常打包。
+
 | 平台 | full | lite |
 | --- | --- | --- |
 | hnd | [fancyss_hnd_full.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_full.tar.gz) | [fancyss_hnd_lite.tar.gz](https://raw.githubusercontent.com/hyhanyue/fancyss/3.0/packages/fancyss_hnd_lite.tar.gz) |

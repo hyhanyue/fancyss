@@ -1,0 +1,159 @@
+diff --git a/VERSION b/VERSION
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.1.19
++0.1.19-fancyss.1
+diff --git a/src/main.zig b/src/main.zig
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -1,7 +1,7 @@
+ const std = @import("std");
+ 
+-const app_version = "0.1.19";
+-const webtest_cache_gen_rev = "20260601_1";
++const app_version = "0.1.19-fancyss.1";
++const webtest_cache_gen_rev = "20261205_1";
+ const skipd_socket_path_default = "/tmp/.skipd_server_sock";
+ const skipd_magic = "magicv1 ";
+ const skipd_header_prefix = 16;
+@@ -476,6 +476,7 @@
+     "anytls_server",
+     "anytls_port",
+     "anytls_sni",
++    "anytls_pcs",
+ };
+ 
+ const PlanFieldChange = struct {
+@@ -2097,7 +2098,12 @@
+     } else if (std.mem.eql(u8, node_type, "8")) {
+         try normalizeLegacyDefaultField(allocator, obj, "hy2_obfs", "0");
+     } else if (std.mem.eql(u8, node_type, "9")) {
+-        try normalizeLegacyDefaultField(allocator, obj, "anytls_ai", "0");
++        if (try anyTlsPin(obj)) |pin| {
++            try jsonPutString(allocator, obj, "anytls_pcs", &pin);
++            try jsonPutString(allocator, obj, "anytls_ai", "0");
++        } else {
++            try normalizeLegacyDefaultField(allocator, obj, "anytls_ai", "0");
++        }
+     }
+ }
+ 
+@@ -2149,7 +2155,7 @@
+         return stringIn(key, &.{ "hy2_server", "hy2_port", "hy2_hop_interval", "hy2_pass", "hy2_up", "hy2_dl", "hy2_obfs", "hy2_obfs_pass", "hy2_sni", "hy2_pcs", "hy2_vcn", "hy2_ai", "hy2_tfo", "hy2_cg" });
+     }
+     if (std.mem.eql(u8, node_type, "9")) {
+-        return stringIn(key, &.{ "anytls_server", "anytls_port", "anytls_pass", "anytls_sni", "anytls_ai" });
++        return stringIn(key, &.{ "anytls_server", "anytls_port", "anytls_pass", "anytls_pcs", "anytls_sni", "anytls_ai" });
+     }
+     return false;
+ }
+@@ -5754,6 +5760,31 @@
+     return try std.fmt.allocPrint(allocator, "{s}:{s}", .{ server, port });
+ }
+ 
++fn anyTlsPin(obj: *const std.json.ObjectMap) !?[64]u8 {
++    const val = obj.get("anytls_pcs") orelse return null;
++    if (val != .string) return error.InvalidAnyTlsCertificatePin;
++    if (val.string.len == 0) return null;
++    if (val.string.len != 64) return error.InvalidAnyTlsCertificatePin;
++    var digest: [32]u8 = undefined;
++    _ = std.fmt.hexToBytes(&digest, val.string) catch return error.InvalidAnyTlsCertificatePin;
++    return std.fmt.bytesToHex(digest, .lower);
++}
++
++fn anyTlsVerifyArgsAlloc(allocator: std.mem.Allocator, raw_json: []const u8) ![]u8 {
++    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, raw_json, .{});
++    defer parsed.deinit();
++    const obj = &parsed.value.object;
++    if (try anyTlsPin(obj)) |pin| {
++        return std.fmt.allocPrint(allocator, " --cert-sha256 {s}", .{&pin});
++    }
++    const insecure = if (obj.get("anytls_ai")) |value| switch (value) {
++        .string => std.mem.eql(u8, value.string, "1"),
++        .integer => value.integer == 1,
++        else => false,
++    } else false;
++    return allocator.dupe(u8, if (insecure) " --insecure" else " --verify");
++}
++
+ fn buildWebtestAnyTlsNative(allocator: std.mem.Allocator, node: NodeRecord, node_dir: []const u8, meta_dir: []const u8, runtime_cfg: WebtestRuntimeConfig, start_port_opt: ?u16) !bool {
+     const start_port = start_port_opt orelse return false;
+     const anytls_pass = try extractStringFieldAlloc(allocator, node.raw_json, "anytls_pass");
+@@ -5761,8 +5792,8 @@
+     if (anytls_pass == null or anytls_pass.?.len == 0) return false;
+     const anytls_sni = try extractStringFieldAlloc(allocator, node.raw_json, "anytls_sni");
+     defer if (anytls_sni) |value| allocator.free(value);
+-    const anytls_ai = try extractStringFieldAlloc(allocator, node.raw_json, "anytls_ai");
+-    defer if (anytls_ai) |value| allocator.free(value);
++    const verify_arg = try anyTlsVerifyArgsAlloc(allocator, node.raw_json);
++    defer allocator.free(verify_arg);
+     const out_path = try std.fmt.allocPrint(allocator, "{s}/{s}_outbounds.json", .{ node_dir, node.id });
+     defer allocator.free(out_path);
+     const meta_path = try std.fmt.allocPrint(allocator, "{s}/{s}.meta", .{ meta_dir, node.id });
+@@ -5797,11 +5828,6 @@
+         break :blk try std.fmt.allocPrint(allocator, " -sni {s}", .{sni_q});
+     };
+     defer allocator.free(sni_arg);
+-    const verify_arg = if (anytls_ai != null and std.mem.eql(u8, anytls_ai.?, "1"))
+-        try allocator.dupe(u8, " --insecure")
+-    else
+-        try allocator.dupe(u8, " --verify");
+-    defer allocator.free(verify_arg);
+ 
+     const out_json = try std.fmt.allocPrint(
+         allocator,
+@@ -7344,7 +7370,6 @@
+     }
+ }
+ 
+-
+ test "webtest excludes obsolete form transports without filtering Xray JSON or TLS ALPN" {
+     try std.testing.expect(retiredFormTransport(.{ .type = "4", .xray_network = .{ .string = "quic" } }));
+     try std.testing.expect(retiredFormTransport(.{ .type = "3", .v2ray_network = .{ .string = "http" } }));
+@@ -7364,3 +7389,45 @@
+     try std.testing.expect(extra.get("nested").?.object.get("nil").? == .null);
+     try std.testing.expectError(error.InvalidXrayFormObject, putXrayFormObject(arena, &parent, "finalmask", "[]"));
+ }
++
++test "AnyTLS imports retain the leaf pin and override insecure settings" {
++    const uppercase = "A1" ** 32;
++    const lowercase = "a1" ** 32;
++    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena_state.deinit();
++    const arena = arena_state.allocator();
++    var draft = LegacyNodeDraft{
++        .id = "1",
++        .numeric_id = 1,
++        .fields = std.json.ObjectMap.init(arena),
++        .has_name = true,
++    };
++    try jsonPutString(arena, &draft.fields, "type", "9");
++    try jsonPutString(arena, &draft.fields, "name", "pinned");
++    try jsonPutString(arena, &draft.fields, "anytls_pcs", uppercase);
++    try jsonPutString(arena, &draft.fields, "anytls_ai", "1");
++    var stats = LegacyMigrationStats{};
++    const json = try buildLegacyNodeJsonAlloc(arena, arena, &draft, &.{}, nowMs(), &stats);
++    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{});
++    try std.testing.expectEqualStrings(lowercase, parsed.object.get("anytls_pcs").?.string);
++    try std.testing.expectEqualStrings("0", parsed.object.get("anytls_ai").?.string);
++    try std.testing.expect(stringIn("anytls_pcs", &tracked_plan_fields));
++    try std.testing.expectEqualStrings(" --cert-sha256 " ++ lowercase, try anyTlsVerifyArgsAlloc(arena, json));
++    try jsonPutString(arena, &draft.fields, "anytls_pcs", "broken");
++    try std.testing.expectError(error.InvalidAnyTlsCertificatePin, normalizeNodeDefaultFields(arena, &draft.fields));
++}
++
++test "AnyTLS cached sidecars enforce pinned, malformed and legacy verification modes" {
++    const pin = "CD" ** 32;
++    const lowercase = "cd" ** 32;
++    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena_state.deinit();
++    const arena = arena_state.allocator();
++    try std.testing.expectEqualStrings(" --cert-sha256 " ++ lowercase, try anyTlsVerifyArgsAlloc(arena, "{\"anytls_ai\":\"1\",\"anytls_pcs\":\"" ++ pin ++ "\"}"));
++    try std.testing.expectEqualStrings(" --insecure", try anyTlsVerifyArgsAlloc(arena, "{\"anytls_ai\":\"1\"}"));
++    try std.testing.expectEqualStrings(" --verify", try anyTlsVerifyArgsAlloc(arena, "{}"));
++    try std.testing.expectEqualStrings(" --verify", try anyTlsVerifyArgsAlloc(arena, "{\"anytls_pcs\":\"\"}"));
++    inline for (.{ "\"wrong\"", "\"" ++ ("X0" ** 32) ++ "\"", "123", "null", "[]" }) |bad| {
++        try std.testing.expectError(error.InvalidAnyTlsCertificatePin, anyTlsVerifyArgsAlloc(arena, "{\"anytls_ai\":\"1\",\"anytls_pcs\":" ++ bad ++ "}"));
++    }
++}

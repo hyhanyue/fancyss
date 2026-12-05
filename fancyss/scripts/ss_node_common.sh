@@ -2,6 +2,26 @@
 
 # fancyss node helper functions
 
+FSS_WEBTEST_CACHE_GEN_REV="20261205_1"
+
+fss_anytls_pin_normalize() {
+	[ "${#1}" -eq 64 ] || return 1
+	case "$1" in *[!0123456789abcdefABCDEF]*) return 1 ;; esac
+	printf '%s' "$1" | tr 'A-F' 'a-f'
+}
+
+fss_anytls_verify_args() {
+	local pin
+	if [ -n "$1" ]; then
+		pin=$(fss_anytls_pin_normalize "$1") || return 1
+		printf '%s %s' --cert-sha256 "${pin}"
+	elif [ "$2" = "1" ]; then
+		printf '%s' --insecure
+	else
+		printf '%s' --verify
+	fi
+}
+
 [ -z "${KSROOT}" ] && export KSROOT=/koolshare
 [ -f "${KSROOT}/scripts/base.sh" ] && source ${KSROOT}/scripts/base.sh
 
@@ -105,6 +125,10 @@ fss_pick_node_tool() {
 		fi
 	fi
 	return 1
+}
+
+fss_node_tool_supports_anytls_pin() {
+	[ "$("$1" version 2>/dev/null)" = "0.1.19-fancyss.1" ]
 }
 
 fss_node_tool_supports_command() {
@@ -1439,6 +1463,7 @@ fss_prune_node_json() {
 				$k == "anytls_server"
 				or $k == "anytls_port"
 				or $k == "anytls_pass"
+				or $k == "anytls_pcs"
 				or $k == "anytls_sni"
 				or $k == "anytls_ai"
 			else
@@ -1831,6 +1856,9 @@ fss_migrate_legacy_nodes() {
 
 	fss_collect_legacy_subscribe_source_meta "${source_meta_file}" >/dev/null 2>&1 || : > "${source_meta_file}"
 	node_tool="$(fss_pick_node_tool 2>/dev/null)" || node_tool=""
+	if [ -n "${node_tool}" ] && ! fss_node_tool_supports_anytls_pin "${node_tool}" && dbus list ssconf_basic_anytls_pcs_ | grep -q '=.'; then
+		node_tool=""
+	fi
 	if [ -n "${node_tool}" ];then
 		fss_report_progress "${progress_cb}" "阶段2/4：检测到 node-tool：${node_tool}"
 	else
@@ -2185,7 +2213,7 @@ fss_legacy_node_dump_to_v2_tsv() {
 			elif $type == "8" then
 				$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 			elif $type == "9" then
-				$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
+				$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_pcs" or $k == "anytls_sni" or $k == "anytls_ai"
 			else
 				false
 			end;
@@ -2271,7 +2299,7 @@ fss_legacy_node_dump_to_v2_tsv() {
 			| .trojan_tfo = bool_value(.trojan_tfo // "")
 			| .hy2_ai = bool_value(.hy2_ai // "")
 			| .hy2_tfo = bool_value(.hy2_tfo // "")
-			| .anytls_ai = bool_value(.anytls_ai // "")
+			| .anytls_ai = (if (.anytls_pcs // "") != "" then "0" else bool_value(.anytls_ai // "") end)
 			| with_entries(select(.value != "" and .value != null))
 			| del(.server_ip, .latency, .ping)
 			| default_empty_fields
@@ -2362,7 +2390,7 @@ fss_node_legacy_to_v2_json() {
 			| .trojan_tfo = (if .trojan_tfo == "1" then "1" else "0" end)
 			| .hy2_ai = (if .hy2_ai == "1" then "1" else "0" end)
 			| .hy2_tfo = (if .hy2_tfo == "1" then "1" else "0" end)
-			| .anytls_ai = (if .anytls_ai == "1" then "1" else "0" end)
+			| .anytls_ai = (if (.anytls_pcs // "") == "" and .anytls_ai == "1" then "1" else "0" end)
 		')
 	fi
 
@@ -2486,6 +2514,7 @@ fss_node_legacy_to_v2_json() {
 		with_entries(select(.value != "" and .value != null))
 		| del(.server_ip, .latency, .ping)
 		| default_empty_fields
+		| if ((.type | tostring) == "9" and (.anytls_pcs // "") != "") then .anytls_ai = "0" else . end
 		| if ((.type // "") == "4" and ((.xray_prot // "") == "")) then .xray_prot = "vless" else . end
 		'"${jq_bool_fix}"'
 		| (subscription_meta(.group) // {}) as $sub_meta
@@ -4479,7 +4508,7 @@ fss_restore_native_backup_v2() {
 				elif $type == "8" then
 					$k == "hy2_server" or $k == "hy2_port" or $k == "hy2_pass" or $k == "hy2_up" or $k == "hy2_dl" or $k == "hy2_obfs" or $k == "hy2_obfs_pass" or $k == "hy2_sni" or $k == "hy2_pcs" or $k == "hy2_vcn" or $k == "hy2_ai" or $k == "hy2_tfo" or $k == "hy2_cg"
 				elif $type == "9" then
-					$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_sni" or $k == "anytls_ai"
+					$k == "anytls_server" or $k == "anytls_port" or $k == "anytls_pass" or $k == "anytls_pcs" or $k == "anytls_sni" or $k == "anytls_ai"
 				else
 					false
 				end;

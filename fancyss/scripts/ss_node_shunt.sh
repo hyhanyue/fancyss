@@ -1704,6 +1704,7 @@ fss_shunt_webtest_cache_settings_match() {
 	[ -n "${LINUX_VER}" ] || LINUX_VER=$(uname -r|awk -F"." '{print $1$2}')
 	[ -n "${ss_basic_tfo}" ] || ss_basic_tfo="$(dbus get ss_basic_tfo)"
 	[ -n "${ss_basic_tfo}" ] || ss_basic_tfo="0"
+	[ "$(fss_shunt_get_webtest_cache_meta gen_rev)" = "${FSS_WEBTEST_CACHE_GEN_REV}" ] || return 1
 	cache_linux_ver="$(fss_shunt_get_webtest_cache_meta linux_ver)"
 	cache_tfo="$(fss_shunt_get_webtest_cache_meta ss_basic_tfo)"
 	[ "${cache_linux_ver}" = "${LINUX_VER}" ] || return 1
@@ -1743,6 +1744,7 @@ fss_shunt_need_webtest_cache_rebuild() {
 	local node_id=""
 
 	[ -f "${ids_file}" ] || return 0
+	fss_shunt_webtest_cache_settings_match || return 0
 	while IFS= read -r node_id
 	do
 		[ -n "${node_id}" ] || continue
@@ -1757,6 +1759,7 @@ fss_shunt_link_webtest_cache_outbounds() {
 	local cache_out=""
 
 	[ -f "${ids_file}" ] || return 1
+	fss_shunt_webtest_cache_settings_match || return 1
 	rm -rf "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}" >/dev/null 2>&1
 	mkdir -p "${FSS_SHUNT_RUNTIME_OUTBOUND_DIR}" || {
 		fss_shunt_state_failed "runtime_artifact" "${ids_file}" "无法创建分流运行产物目录。"
@@ -1854,6 +1857,8 @@ fss_shunt_runtime_artifacts_ready_for_ids() {
 
 	[ -f "${ids_file}" ] || return 1
 	[ -f "${meta_file}" ] || return 1
+	[ "$(fss_shunt_runtime_artifact_meta_get gen_rev)" = "${FSS_WEBTEST_CACHE_GEN_REV}" ] || return 1
+	[ "$(fss_shunt_runtime_artifact_meta_get node_config_ts)" = "$(fss_get_node_config_ts)" ] || return 1
 	while IFS= read -r node_id
 	do
 		[ -n "${node_id}" ] || continue
@@ -1885,6 +1890,7 @@ fss_shunt_try_prepare_node_tool_runtime_artifacts() {
 			--effective \
 			--ids-file "${ids_file}" \
 			--output-dir "${FSS_SHUNT_RUNTIME_ARTIFACT_DIR}" >/dev/null 2>&1 || ret=1
+		fss_shunt_runtime_artifacts_ready_for_ids "${ids_file}" || ret=1
 	else
 		fss_shunt_log "ℹ️等待中的节点运行产物已就绪，继续复用。"
 	fi

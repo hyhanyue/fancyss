@@ -5185,23 +5185,22 @@ start_anytls(){
 	}
 
 	server_addr="$(anytls_hostport "${ss_basic_anytls_server}" "${ss_basic_anytls_port}")"
+	verify_arg=$(fss_anytls_verify_args "${ss_basic_anytls_pcs}" "${ss_basic_anytls_ai}") || {
+		echo_date "AnyTLS 叶证书指纹无效，停止启动。"
+		close_in_five flag
+		return 1
+	}
+	# The helper emits only fixed option names and a validated hex digest.
+	set -- ${verify_arg}
+	[ -z "${ss_basic_anytls_sni}" ] || set -- -sni "${ss_basic_anytls_sni}" "$@"
 	printf '%s' "${ss_basic_anytls_pass}" > "${pass_file}"
-	if [ "${ss_basic_anytls_ai}" = "1" ]; then
-		verify_arg="--insecure"
-	else
-		verify_arg="--verify"
-	fi
 
 	echo_date "开启ipt2socks进程..."
 	run_bg ipt2socks -p 23456 -l 3333 -b 0.0.0.0 -B :: -n 10000 -R
 	detect_running_status2 ipt2socks 23456
 
 	echo_date "开启AnyTLS客户端进程..."
-	if [ -n "${ss_basic_anytls_sni}" ]; then
-		run_bg /koolshare/bin/anytls-zig -server "${server_addr}" --password-file "${pass_file}" -l 127.0.0.1:23456 -sni "${ss_basic_anytls_sni}" "${verify_arg}"
-	else
-		run_bg /koolshare/bin/anytls-zig -server "${server_addr}" --password-file "${pass_file}" -l 127.0.0.1:23456 "${verify_arg}"
-	fi
+	run_bg /koolshare/bin/anytls-zig -server "${server_addr}" --password-file "${pass_file}" -l 127.0.0.1:23456 "$@"
 	detect_running_status3 anytls-zig 23456 1 force
 }
 

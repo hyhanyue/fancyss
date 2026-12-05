@@ -1,0 +1,278 @@
+diff --git a/VERSION b/VERSION
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.1.23
++0.1.23-fancyss.1
+diff --git a/src/main.zig b/src/main.zig
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -1,7 +1,7 @@
+ const std = @import("std");
+ const builtin = @import("builtin");
+ 
+-const app_version = "0.1.23";
++const app_version = "0.1.23-fancyss.1";
+ const max_input_size = 64 * 1024 * 1024;
+ 
+ const Command = enum {
+@@ -130,6 +130,7 @@
+     disable_sni: ?bool = null,
+     zero_rtt_handshake: ?bool = null,
+     fingerprint: ?[]const u8 = null,
++    cert_sha256: ?[]const u8 = null,
+     public_key: ?[]const u8 = null,
+     short_id: ?[]const u8 = null,
+     spider_x: ?[]const u8 = null,
+@@ -165,6 +166,7 @@
+         if (self.congestion_control) |v| allocator.free(v);
+         if (self.udp_relay_mode) |v| allocator.free(v);
+         if (self.fingerprint) |v| allocator.free(v);
++        if (self.cert_sha256) |v| allocator.free(v);
+         if (self.public_key) |v| allocator.free(v);
+         if (self.short_id) |v| allocator.free(v);
+         if (self.spider_x) |v| allocator.free(v);
+@@ -190,6 +192,8 @@
+     reality_public_key: ?[]u8 = null,
+     reality_short_id: ?[]u8 = null,
+     fingerprint: ?[]u8 = null,
++    cert_fingerprint: ?[]u8 = null,
++    duplicate_cert_fingerprint: bool = false,
+     alpn: ?[]u8 = null,
+     skip_cert_verify: ?bool = null,
+     tfo: ?bool = null,
+@@ -213,6 +217,7 @@
+         if (self.reality_public_key) |v| allocator.free(v);
+         if (self.reality_short_id) |v| allocator.free(v);
+         if (self.fingerprint) |v| allocator.free(v);
++        if (self.cert_fingerprint) |v| allocator.free(v);
+         if (self.alpn) |v| allocator.free(v);
+     }
+ };
+@@ -2029,7 +2034,7 @@
+     } else if (std.mem.eql(u8, node.scheme, "anytls")) {
+         const group_hash = try makeGroupHashAlloc(allocator, node, options);
+         defer if (group_hash) |v| allocator.free(v);
+-        const ai = effectiveAllowInsecure(node, options);
++        const ai = node.cert_sha256 == null and effectiveAllowInsecure(node, options);
+ 
+         try jsonFieldMaybeString(writer, &first, "group", group_hash);
+         try jsonFieldMaybeString(writer, &first, "mode", options.mode);
+@@ -2039,6 +2044,7 @@
+         try jsonFieldPort(writer, &first, "anytls_port", node.port);
+         try jsonFieldMaybeString(writer, &first, "anytls_pass", node.password);
+         try jsonFieldMaybeString(writer, &first, "anytls_sni", node.sni);
++        try jsonFieldMaybeString(writer, &first, "anytls_pcs", node.cert_sha256);
+         try jsonFieldMaybeString(writer, &first, "anytls_ai", if (ai) "1" else null);
+     } else {
+         return null;
+@@ -2568,6 +2574,8 @@
+                     } else if (stringEqualsIgnoreCase(kv.key, "ss-opts")) {
+                         section = .ss_opts;
+                         section_indent = indent;
++                    } else if (isClashCertFingerprintKey(kv.key)) {
++                        try assignClashProxyScalar(allocator, proxy, .root, kv.key, kv.value);
+                     }
+                     idx += 1;
+                     continue;
+@@ -2908,9 +2916,16 @@
+     }
+ }
+ 
++fn isClashCertFingerprintKey(raw_key: []const u8) bool {
++    const quoted = raw_key.len >= 2 and (raw_key[0] == '\'' or raw_key[0] == '"') and raw_key[0] == raw_key[raw_key.len - 1];
++    const key = if (quoted) raw_key[1 .. raw_key.len - 1] else raw_key;
++    return std.ascii.eqlIgnoreCase(key, "fingerprint");
++}
++
+ fn assignClashProxyScalar(allocator: std.mem.Allocator, proxy: *ClashProxy, section: ClashSection, raw_key: []const u8, raw_value: []const u8) !void {
+-    if (raw_value.len == 0) return;
+     const key = std.mem.trim(u8, raw_key, " \t");
++    const cert_fingerprint = section == .root and isClashCertFingerprintKey(key);
++    if (raw_value.len == 0 and !cert_fingerprint) return;
+     const value = try yamlUnquoteAlloc(allocator, raw_value);
+     errdefer allocator.free(value);
+ 
+@@ -2952,7 +2967,11 @@
+                 setOwnedOptionalString(allocator, &proxy.sni, value);
+                 return;
+             }
+-            if (stringEqualsIgnoreCase(key, "client-fingerprint") or stringEqualsIgnoreCase(key, "fingerprint")) {
++            if (cert_fingerprint) {
++                if (proxy.cert_fingerprint != null) proxy.duplicate_cert_fingerprint = true;
++                setOwnedOptionalString(allocator, &proxy.cert_fingerprint, try allocator.dupe(u8, value));
++            }
++            if (stringEqualsIgnoreCase(key, "client-fingerprint") or (stringEqualsIgnoreCase(key, "fingerprint") and raw_value.len > 0)) {
+                 setOwnedOptionalString(allocator, &proxy.fingerprint, value);
+                 return;
+             }
+@@ -3084,11 +3103,16 @@
+ 
+     if (stringEqualsIgnoreCase(proxy_type, "anytls")) {
+         const password = proxy.password orelse return error.InvalidUri;
++        if (proxy.duplicate_cert_fingerprint) return error.InvalidUri;
+         var node = try baseNode(allocator, "anytls", name, server, port, options);
+         errdefer node.deinit(allocator);
+         node.password = try allocator.dupe(u8, password);
+         if (proxy.sni) |v| node.sni = try allocator.dupe(u8, v);
+-        if (proxy.skip_cert_verify) |v| node.allow_insecure = v;
++        node.allow_insecure = proxy.skip_cert_verify;
++        if (proxy.cert_fingerprint) |pin| {
++            node.cert_sha256 = try normalizeAnyTlsCertPinAlloc(allocator, pin, true);
++            node.allow_insecure = false;
++        }
+         return node;
+     }
+ 
+@@ -3647,8 +3671,44 @@
+     if (try queryBoolValue(query_main.query, "allowInsecure")) |value| node.allow_insecure = value;
+     if (try queryBoolValue(query_main.query, "allow_insecure")) |value| node.allow_insecure = value;
+     if (try queryBoolValue(query_main.query, "skip_cert_verify")) |value| node.allow_insecure = value;
++    node.cert_sha256 = try anyTlsUriCertPinAlloc(allocator, query_main.query);
++    if (node.cert_sha256 != null) node.allow_insecure = false;
+     if (options.include_raw) node.raw_uri = try allocator.dupe(u8, line);
+     return node;
++}
++
++fn normalizeAnyTlsCertPinAlloc(allocator: std.mem.Allocator, raw: []const u8, allow_colons: bool) ![]u8 {
++    const colon_separated = allow_colons and raw.len == 95;
++    if (raw.len != 64 and !colon_separated) return error.InvalidUri;
++    var pin: [64]u8 = undefined;
++    for (&pin, 0..) |*digit, i| {
++        const pos = if (colon_separated) i + i / 2 else i;
++        if (colon_separated and i > 0 and i % 2 == 0 and raw[pos - 1] != ':') return error.InvalidUri;
++        if (!std.ascii.isHex(raw[pos])) return error.InvalidUri;
++        digit.* = std.ascii.toLower(raw[pos]);
++    }
++    return allocator.dupe(u8, &pin);
++}
++
++fn anyTlsUriCertPinAlloc(allocator: std.mem.Allocator, query: []const u8) !?[]u8 {
++    const spki_key = "certificate_public_key_sha256";
++    var raw_pin: ?[]const u8 = null;
++    var params = std.mem.splitScalar(u8, query, '&');
++    while (params.next()) |param| {
++        const eq = std.mem.indexOfScalar(u8, param, '=') orelse param.len;
++        var key_buf: [spki_key.len * 3]u8 = undefined;
++        if (eq > key_buf.len) continue;
++        const key = std.Uri.percentDecodeBackwards(&key_buf, param[0..eq]);
++        // The router verifier pins the entire DER leaf, not SubjectPublicKeyInfo.
++        if (std.ascii.eqlIgnoreCase(key, spki_key)) return error.InvalidUri;
++        if (!std.ascii.eqlIgnoreCase(key, "pcs")) continue;
++        if (raw_pin != null or eq == param.len) return error.InvalidUri;
++        raw_pin = param[eq + 1 ..];
++    }
++    const encoded = raw_pin orelse return null;
++    var pin_buf: [64 * 3]u8 = undefined;
++    if (encoded.len > pin_buf.len) return error.InvalidUri;
++    return try normalizeAnyTlsCertPinAlloc(allocator, std.Uri.percentDecodeBackwards(&pin_buf, encoded), false);
+ }
+ 
+ fn baseNode(allocator: std.mem.Allocator, scheme: []const u8, name: []const u8, server: []const u8, port: u16, options: Options) !NormalizedNode {
+@@ -4626,6 +4686,106 @@
+     try std.testing.expectEqual(true, result.nodes.items[0].allow_insecure.?);
+ }
+ 
++test "AnyTLS cert pin is owned, normalized, and cannot be bypassed by insecure flags" {
++    const allocator = std.testing.allocator;
++    const lower = "0123456789abcdef" ** 4;
++    const upper = "0123456789ABCDEF" ** 4;
++    const base = "anytls://p%2Bq@router.test:443?insecure=1&%70cs=";
++    const options = Options{ .command = .parse_uri_lines, .pkg_type = "full", .sub_ai_force = true };
++    var node = try parseLine(allocator, base ++ upper ++ "&sni=cert.test#node", options);
++    defer node.deinit(allocator);
++    try std.testing.expectEqualStrings(lower, node.cert_sha256.?);
++    try std.testing.expectEqual(false, node.allow_insecure.?);
++    try std.testing.expect(node.raw_uri == null and node.fingerprint == null);
++    try std.testing.expectEqualStrings("cert.test", node.sni.?);
++    try std.testing.expectEqualStrings("p+q", node.password.?);
++
++    const Test = struct {
++        fn record(a: std.mem.Allocator, uri: []const u8, opts: Options) !std.json.Parsed(std.json.Value) {
++            var n = try parseLine(a, uri, opts);
++            defer n.deinit(a);
++            const json = (try buildFancyssNodeJsonAlloc(a, n, opts)).?;
++            defer a.free(json);
++            return std.json.parseFromSlice(std.json.Value, a, json, .{ .allocate = .alloc_always });
++        }
++    };
++    var first = try Test.record(allocator, base ++ upper ++ "#node", options);
++    defer first.deinit();
++    var same = try Test.record(allocator, base ++ lower ++ "#node", options);
++    defer same.deinit();
++    var rotated = try Test.record(allocator, base ++ ("%61" ** 64) ++ "#node", options);
++    defer rotated.deinit();
++    const obj = first.value.object;
++    try std.testing.expectEqualStrings(lower, obj.get("anytls_pcs").?.string);
++    try std.testing.expect(!obj.contains("anytls_ai"));
++    try std.testing.expectEqualStrings(obj.get("_identity").?.string, same.value.object.get("_identity").?.string);
++    try std.testing.expectEqualStrings(obj.get("_identity_primary").?.string, rotated.value.object.get("_identity_primary").?.string);
++    try std.testing.expect(!std.mem.eql(u8, obj.get("_identity_secondary").?.string, rotated.value.object.get("_identity_secondary").?.string));
++
++    var legacy = try Test.record(allocator, "anytls://pw@router.test:443/#legacy", options);
++    defer legacy.deinit();
++    try std.testing.expect(!legacy.value.object.contains("anytls_pcs"));
++    try std.testing.expectEqualStrings("1", legacy.value.object.get("anytls_ai").?.string);
++    try std.testing.expect(try buildFancyssNodeJsonAlloc(allocator, node, .{ .command = .parse_uri_lines, .pkg_type = "lite" }) == null);
++}
++
++test "AnyTLS rejects malformed, duplicate, and unsupported SPKI pins without dropping other nodes" {
++    const allocator = std.testing.allocator;
++    const pin = "a" ** 64;
++    const base = "anytls://pw@router.test:443?insecure=1&";
++    const options = Options{ .command = .parse_uri_lines, .sub_ai_force = true };
++    for ([_][]const u8{
++        "pcs",
++        "pcs=",
++        "pcs=aaa",
++        "pcs=" ++ pin ++ "a",
++        "pcs=" ++ ("a" ** 63) ++ "Z",
++        "pcs=" ++ pin ++ "%20",
++        "pcs=" ++ ("aa:" ** 31) ++ "aa",
++        "pcs=%XX" ++ ("a" ** 63),
++        "pcs=" ++ pin ++ "&p%63s=" ++ pin,
++        "PCS=" ++ pin ++ "&pcs=" ++ ("b" ** 64),
++        "certificate_public_key_sha256=abc",
++        "certificate_public_key_sha%32%35%36",
++        "pcs=" ++ pin ++ "&certificate_public_key_sha256=",
++    }) |query| {
++        const uri = try std.mem.concat(allocator, u8, &.{ base, query });
++        defer allocator.free(uri);
++        try std.testing.expectError(error.InvalidUri, parseLine(allocator, uri, options));
++    }
++    var mixed = try parseSubscription(allocator, base ++ "pcs=invalid\n" ++ base ++ "pcs=" ++ pin, options);
++    defer mixed.deinit(allocator);
++    try std.testing.expectEqual(@as(usize, 1), mixed.invalid_lines);
++    try std.testing.expectEqual(@as(usize, 1), mixed.nodes.items.len);
++    try std.testing.expectEqualStrings(pin, mixed.nodes.items[0].cert_sha256.?);
++}
++
++test "Clash AnyTLS certificate fingerprint is independent of the client fingerprint" {
++    const allocator = std.testing.allocator;
++    const pin = "aa" ** 32;
++    const colon_pin = ("AA:" ** 31) ++ "AA";
++    const first = "proxies:\n  - {name: first, type: anytls, password: pw, server: node.test, port: 443, skip-cert-verify: true, ";
++    const next = "\n  - name: second\n    type: anytls\n    server: node.test\n    port: 443\n    password: pw\n    ";
++    const opts = Options{ .command = .parse_uri_lines, .sub_ai_force = true };
++    var result = try parseSubscription(allocator, first ++ "fingerprint: '" ++ colon_pin ++ "', client-fingerprint: chrome}" ++ next ++ "client-fingerprint: chrome\n    'fingerprint': " ++ pin, opts);
++    defer result.deinit(allocator);
++    try std.testing.expectEqual(@as(usize, 2), result.nodes.items.len);
++    for (result.nodes.items) |n| {
++        try std.testing.expectEqualStrings(pin, n.cert_sha256.?);
++        try std.testing.expectEqual(false, n.allow_insecure.?);
++        try std.testing.expect(n.fingerprint == null);
++    }
++
++    for ([_][]const u8{ "fingerprint: ''", "fingerprint: invalid", "fingerprint: {}", "fingerprint: " ++ pin ++ ", fingerprint: " ++ pin }) |invalid| {
++        const content = try std.mem.concat(allocator, u8, &.{ first, invalid, "}", next, "fingerprint:" });
++        defer allocator.free(content);
++        var rejected = try parseSubscription(allocator, content, opts);
++        defer rejected.deinit(allocator);
++        try std.testing.expectEqual(@as(usize, 2), rejected.invalid_lines);
++        try std.testing.expectEqual(@as(usize, 0), rejected.nodes.items.len);
++    }
++}
++
+ test "parse clash yaml anytls flow proxy" {
+     const allocator = std.testing.allocator;
+     const sample =

@@ -1109,6 +1109,7 @@ wt_gen_anytls_outbound() {
 	local anytls_server=""
 	local anytls_port=""
 	local anytls_pass=""
+	local anytls_pcs=""
 	local anytls_sni=""
 	local anytls_ai=""
 	local socks5_port=""
@@ -1121,7 +1122,9 @@ wt_gen_anytls_outbound() {
 	anytls_port=$(wt_node_get_plain anytls_port "${nu}")
 	anytls_pass=$(wt_node_get_plain anytls_pass "${nu}")
 	anytls_sni=$(wt_node_get_plain anytls_sni "${nu}")
+	anytls_pcs=$(wt_node_get_plain anytls_pcs "${nu}")
 	anytls_ai=$(wt_node_get_plain anytls_ai "${nu}")
+	verify_arg=$(fss_anytls_verify_args "${anytls_pcs}" "${anytls_ai}") || return 1
 	[ -n "${anytls_server}" ] || return 1
 	[ -n "${anytls_port}" ] || anytls_port="443"
 	[ -n "${anytls_pass}" ] || return 1
@@ -1142,11 +1145,6 @@ wt_gen_anytls_outbound() {
 	fi
 	server_addr="$(wt_anytls_hostport "${anytls_server}" "${anytls_port}")"
 	[ -n "${anytls_sni}" ] && sni_arg=" -sni $(wt_shell_quote "${anytls_sni}")"
-	if [ "${anytls_ai}" = "1" ]; then
-		verify_arg=" --insecure"
-	else
-		verify_arg=" --verify"
-	fi
 
 	cat >"${out_file}" <<-EOF
 		{
@@ -1171,7 +1169,7 @@ wt_gen_anytls_outbound() {
 			[ -n "\${_pid}" ] && kill "\${_pid}" >/dev/null 2>&1 || true
 			rm -f "${pid_file}"
 		fi
-		"/koolshare/bin/anytls-zig" -server $(wt_shell_quote "${server_addr}") --password-file $(wt_shell_quote "${pass_file}") -l $(wt_shell_quote "127.0.0.1:${socks5_port}")${sni_arg}${verify_arg} >/dev/null 2>&1 &
+		"/koolshare/bin/anytls-zig" -server $(wt_shell_quote "${server_addr}") --password-file $(wt_shell_quote "${pass_file}") -l $(wt_shell_quote "127.0.0.1:${socks5_port}")${sni_arg} ${verify_arg} >/dev/null 2>&1 &
 		echo \$! > "${pid_file}"
 	EOF
 	cat >"${stop_file}" <<-EOF

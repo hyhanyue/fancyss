@@ -45,6 +45,9 @@ prepare_geodata_assets(){
 zig_tool_version(){
 	local tool_dir="$1"
 	tr -d '\r\n' < "${CURR_PATH}/tool/${tool_dir}/VERSION"
+	case "$tool_dir" in
+		anytls-zig|sub-tool|node-tool) printf '%s' '-fancyss.1' ;;
+	esac
 }
 
 set_pkg_web_meta(){
@@ -481,6 +484,7 @@ gen_folder(){
 		sed -i 's/,[[:space:]]*"anytls_port"//g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/,[[:space:]]*"anytls_pass"//g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/,[[:space:]]*"anytls_sni"//g' ./shadowsocks/webs/Module_shadowsocks.asp
+		sed -i 's/,[[:space:]]*"anytls_pcs"//g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/,[[:space:]]*"anytls_ai"//g' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i '/^[[:space:]]*"anytls_server"[[:space:]]*:/d' ./shadowsocks/webs/Module_shadowsocks.asp
 		sed -i 's/、anytls:\/\/ 等链接/ 等链接/g' ./shadowsocks/webs/Module_shadowsocks.asp

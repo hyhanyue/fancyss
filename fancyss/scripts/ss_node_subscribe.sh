@@ -25,7 +25,7 @@ SUB_RAW_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/raw"
 SUB_PARSED_CACHE_DIR="/koolshare/configs/fancyss/subscribe_cache/parsed"
 # 订阅缓存的 raw / parsed / meta 都放在持久化目录。
 # 每次调整 meta 结构或缓存判定语义时，递增 schema 即可触发重建。
-SUB_PARSED_CACHE_META_SCHEMA="2"
+SUB_PARSED_CACHE_META_SCHEMA="3"
 SUB_STORAGE_SCHEMA=""
 SUB_SCHEMA2_NATIVE_INITIALIZED=0
 NODES_SEQ=""
@@ -834,6 +834,16 @@ pick_node_tool(){
 	return 1
 }
 
+sub_pick_node_tool_for_write() {
+	local node_tool
+	node_tool=$(pick_node_tool) || return 1
+	if ! fss_node_tool_supports_anytls_pin "${node_tool}" && grep -q '"anytls_pcs"[[:space:]]*:' "$1"; then
+		return 1
+	fi
+	[ -z "$2" ] || node_tool_supports_command "${node_tool}" "$2" || return 1
+	printf '%s\n' "${node_tool}"
+}
+
 node_tool_supports_command(){
 	local node_tool="$1"
 	local command_name="$2"
@@ -1613,6 +1623,9 @@ sub_try_parse_uri_lines_with_tool(){
 	[ -f "${input_file}" ] || return 1
 	[ -n "${output_file}" ] || return 1
 	sub_tool="$(pick_sub_tool 2>/dev/null)" || return 1
+	if [ "$("${sub_tool}" version 2>/dev/null)" != "0.1.23-fancyss.1" ] && grep -Eiq '^[[:space:]]*anytls://' "$6"; then
+		return 1
+	fi
 	reuse_ids_from="$(sub_find_local_source_file "${source_tag}" 2>/dev/null)" || reuse_ids_from=""
 	SUB_TOOL_DIFF_FILE_CURRENT=""
 	SUB_TOOL_DIFF_SUMMARY_FILE_CURRENT=""
@@ -4038,7 +4051,7 @@ sub_write_nodes_schema2(){
 
 	[ -f "${input_file}" ] || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
-	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
+	node_tool="$(sub_pick_node_tool_for_write "${input_file}" 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
 		plan_tmp="${input_file}.plan.$$"
 		normalized_tmp="${input_file}.normalized.$$"
@@ -4246,7 +4259,7 @@ sub_append_nodes_schema2(){
 	[ "${SUB_STORAGE_SCHEMA}" = "2" ] || return 1
 	[ -f "${input_file}" ] || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
-	node_tool="$(pick_node_tool 2>/dev/null)" || node_tool=""
+	node_tool="$(sub_pick_node_tool_for_write "${input_file}" 2>/dev/null)" || node_tool=""
 	if [ -n "${node_tool}" ];then
 		normalized_tmp="${input_file}.append_normalized.$$"
 		plan_tmp="${input_file}.append.plan.$$"
@@ -4461,7 +4474,7 @@ sub_sync_single_source_schema2(){
 	[ "${SUB_STORAGE_SCHEMA}" = "2" ] || return 1
 	[ -n "${source_tag}" ] || return 1
 	[ -f "${input_file}" ] || return 1
-	node_tool="$(pick_node_tool_command "sync-source" 2>/dev/null)" || return 1
+	node_tool="$(sub_pick_node_tool_for_write "${input_file}" "sync-source" 2>/dev/null)" || return 1
 	SUB_NODE_TOOL_PLAN_FILE_CURRENT=""
 	normalized_tmp="${input_file}.sync.normalized.$$"
 	plan_tmp="${input_file}.sync.plan.$$"
@@ -6751,11 +6764,43 @@ add_naive_node(){
 	fi
 }
 
+sub_anytls_uri_pin() {
+	local query="$1" pair key value pin="" spki=""
+	while [ -n "${query}" ]; do
+		pair=${query%%&*}
+		case "${query}" in *'&'*) query=${query#*&} ;; *) query="" ;; esac
+		key=${pair%%=*}
+		case "${key}" in *%*) key=$(printf '%s' "${key}" | urldecode) ;; esac
+		case "${key}" in
+		certificate_public_key_sha256) spki=1 ;;
+		pcs)
+			[ "${pair#*=}" != "${pair}" ] || return 1
+			value=${pair#*=}
+			case "${value}" in *%*)
+				printf '%s\n' "${value}" | LC_ALL=C grep -Eq '^([a-fA-F0-9]|%(3[0-9]|[46][1-6])){64}$' || return 1
+				value=$(printf '%s' "${value}" | urldecode)
+			esac
+			value=$(fss_anytls_pin_normalize "${value}") || return 1
+			[ -z "${pin}" ] || [ "${pin}" = "${value}" ] || return 1
+			pin="${value}"
+			;;
+		esac
+	done
+	[ -z "${spki}" ] || [ -n "${pin}" ] || return 1
+	printf '%s' "${pin}"
+}
+
 add_anytls_node(){
 	local decode_link="$1"
 	local action="$2"
-	local decode_link=$(printf '%s' "${decode_link}" | urldecode)
+	# Split the URI before decoding its components: an escaped '#' in the password
+	# must never mask a certificate pin in the query.
+	case "${decode_link}" in
+	*'@'*|*'?'*|*'#'*) ;;
+	*%40*) decode_link=$(printf '%s' "${decode_link}" | urldecode) ;;
+	esac
 	unset anytls_main anytls_authority anytls_query anytls_auth anytls_hostport anytls_pass anytls_server anytls_port anytls_remarks anytls_group anytls_group_hash anytls_sni anytls_ai
+	local anytls_pcs
 
 	anytls_main="${decode_link%%#*}"
 	if [ "${anytls_main#*\?}" != "${anytls_main}" ];then
@@ -6766,6 +6811,10 @@ add_anytls_node(){
 		anytls_query=""
 	fi
 	anytls_authority="${anytls_authority%/}"
+	anytls_pcs=$(sub_anytls_uri_pin "${anytls_query}") || {
+		echo_date "AnyTLS 叶证书指纹无效、冲突或仅提供了不支持的公钥指纹，跳过节点。"
+		return 1
+	}
 
 	if [ "${decode_link#*#}" != "${decode_link}" ];then
 		anytls_remarks=$(printf '%s' "${decode_link#*#}" | urldecode)
@@ -6780,9 +6829,9 @@ add_anytls_node(){
 	fi
 
 	anytls_pass=$(printf '%s' "${anytls_auth}" | urldecode)
-	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${decode_link}" "password" | urldecode)
-	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${decode_link}" "passwd" | urldecode)
-	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${decode_link}" "token" | urldecode)
+	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${anytls_main}" "password" | urldecode)
+	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${anytls_main}" "passwd" | urldecode)
+	[ -z "${anytls_pass}" ] && anytls_pass=$(sub_uri_query_value "${anytls_main}" "token" | urldecode)
 
 	local hostinfo
 	hostinfo=$(sub_uri_split_host_port "${anytls_hostport}")
@@ -6791,12 +6840,13 @@ add_anytls_node(){
 	[ -z "${anytls_port}" ] && anytls_port="443"
 	[ -z "${anytls_remarks}" ] && anytls_remarks="${anytls_server}"
 
-	anytls_sni=$(sub_uri_query_value "${decode_link}" "sni" | urldecode)
-	anytls_ai=$(sub_uri_query_bool "${decode_link}" "insecure")
-	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${decode_link}" "allowInsecure")
-	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${decode_link}" "allow_insecure")
-	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${decode_link}" "skip_cert_verify")
+	anytls_sni=$(sub_uri_query_value "${anytls_main}" "sni" | urldecode)
+	anytls_ai=$(sub_uri_query_bool "${anytls_main}" "insecure")
+	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${anytls_main}" "allowInsecure")
+	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${anytls_main}" "allow_insecure")
+	[ -z "${anytls_ai}" ] && anytls_ai=$(sub_uri_query_bool "${anytls_main}" "skip_cert_verify")
 	[ "${SUB_AI}" == "1" ] && anytls_ai="1"
+	[ -z "${anytls_pcs}" ] || anytls_ai="0"
 
 	if [ "${action}" == "1" ];then
 		anytls_group=${DOMAIN_NAME}
@@ -6828,6 +6878,7 @@ add_anytls_node(){
 	json_add_string anytls_port "${anytls_port}"
 	json_add_string anytls_pass "${anytls_pass}"
 	json_add_string anytls_sni "${anytls_sni}"
+	[ -z "${anytls_pcs}" ] || json_add_string anytls_pcs "${anytls_pcs}"
 	json_add_string anytls_ai "${anytls_ai}"
 	json_add_string type "9"
 
@@ -7583,7 +7634,7 @@ get_online_rule_now(){
 	local PARSED_BY_SUB_TOOL="0"
 	if pick_sub_tool >/dev/null 2>&1;then
 		echo_date "🧩检测到sub-tool，尝试使用新解析器..."
-		if sub_try_parse_uri_lines_with_tool "${DIR}/sub_file_encode_${SUB_LINK_HASH:0:4}.txt" "${ONLINE_PARSED_FILE}" "${DOMAIN_MAPPED_GROUP}" "${SUB_SOURCE_TAG}" "${pkg_type}";then
+		if sub_try_parse_uri_lines_with_tool "${DIR}/sub_file_encode_${SUB_LINK_HASH:0:4}.txt" "${ONLINE_PARSED_FILE}" "${DOMAIN_MAPPED_GROUP}" "${SUB_SOURCE_TAG}" "${pkg_type}" "${decoded_file}";then
 			PARSED_BY_SUB_TOOL="1"
 			read NODE_NU_RAW NODE_NU_SS NODE_NU_SR NODE_NU_VM NODE_NU_VL NODE_NU_TJ NODE_NU_H2 NODE_NU_TC NODE_NU_NV NODE_NU_AT NODE_NU_TT <<-EOF
 			$(sub_collect_protocol_counts_from_summary "${SUB_TOOL_PARSE_SUMMARY_FILE_CURRENT}" "${pkg_type}")

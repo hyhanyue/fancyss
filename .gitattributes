@@ -1,1 +1,2 @@
 **/rules_ng2/dat/*.dat binary
+scripts/patches/*.patch whitespace=-blank-at-eol
