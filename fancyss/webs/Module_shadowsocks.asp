@@ -754,6 +754,7 @@ var option_fingerprint = ["chrome", "firefox", "safari", "ios", "android", "edge
 var option_naive_prot = ["https", "quic"];						//fancyss-full
 var option_hy2_obfs = [["0", "停用"], ["1", "salamander"]];
 var option_hy2_cg = ["reno", "bbr", "brutal", "force-brutal"];
+var option_hy2_node_cg = [["", "自动"]].concat(option_hy2_cg);
 var stop_scroll = 0;
 var close_latency_flag = 0;
 var stopFlag = 1;
@@ -6058,7 +6059,7 @@ function open_subscription_profile_editor(profileId) {
 	html += '<div class="shunt-editor-row checkbox-row"><div class="shunt-editor-label">附加选项</div><div class="shunt-editor-control">';
 	html += '<label style="margin-right:14px;"><input type="checkbox" id="submgr_profile_allow_insecure"' + (state.allow_insecure ? ' checked' : '') + '> 允许不安全</label>';
 	html += '</div></div>';
-	html += '<div class="shunt-editor-row"><div class="shunt-editor-label">Hy2 默认</div><div class="shunt-editor-control"><div class="submgr-hy2-inline"><span>上行 <input type="text" id="submgr_profile_hy2_up" value="' + htmlEscape(state.hy2_up) + '"> mbps</span><span>下行 <input type="text" id="submgr_profile_hy2_dl" value="' + htmlEscape(state.hy2_dl) + '"> mbps</span><span>TFO <select id="submgr_profile_hy2_tfo_switch">' + render_subscription_select_options([["0", "强制关闭"], ["1", "强制开启"], ["2", "根据订阅"]], state.hy2_tfo_switch) + '</select></span><span>拥塞 <select id="submgr_profile_hy2_cg_opt">' + render_subscription_select_options(option_hy2_cg && option_hy2_cg.length ? option_hy2_cg : ["bbr", "brutal"], state.hy2_cg_opt) + '</select></span></div></div></div>';
+	html += '<div class="shunt-editor-row"><div class="shunt-editor-label">Hy2 默认</div><div class="shunt-editor-control"><div class="submgr-hy2-inline"><span>上行 <input type="text" id="submgr_profile_hy2_up" inputmode="numeric" placeholder="自动" title="上下行均留空时使用 BBR 自动调速" value="' + htmlEscape(state.hy2_up) + '"> Mbps</span><span>下行 <input type="text" id="submgr_profile_hy2_dl" inputmode="numeric" placeholder="自动" title="上下行均留空时使用 BBR 自动调速" value="' + htmlEscape(state.hy2_dl) + '"> Mbps</span><span>TFO <select id="submgr_profile_hy2_tfo_switch">' + render_subscription_select_options([["0", "强制关闭"], ["1", "强制开启"], ["2", "根据订阅"]], state.hy2_tfo_switch) + '</select></span><span>拥塞 <select id="submgr_profile_hy2_cg_opt">' + render_subscription_select_options(option_hy2_cg && option_hy2_cg.length ? option_hy2_cg : ["bbr", "brutal"], state.hy2_cg_opt) + '</select></span></div></div></div>';
 	html += '<div class="shunt-editor-row checkbox-row"><div class="shunt-editor-label">定时更新</div><div class="shunt-editor-control submgr-schedule-inline"><label><input type="checkbox" id="submgr_profile_schedule_enabled" onchange="toggle_subscription_schedule_fields()"' + (state.schedule_enabled ? ' checked' : '') + '></label><div id="submgr_profile_schedule_fields" class="submgr-schedule-fields"><span>按 <select id="submgr_profile_schedule_type" onchange="toggle_subscription_schedule_fields()">' + render_subscription_select_options([["1", "每天"], ["2", "每周"], ["3", "每月"], ["4", "每隔"], ["5", "自定义"]], state.schedule_type == "0" ? "1" : state.schedule_type) + '</select></span><span class="submgr-schedule-week"><select id="submgr_profile_schedule_week">' + render_subscription_select_options(option_rebw || [["1", "一"], ["2", "二"], ["3", "三"], ["4", "四"], ["5", "五"], ["6", "六"], ["7", "日"]], state.schedule_week) + '</select></span><span class="submgr-schedule-day"><select id="submgr_profile_schedule_day">' + render_subscription_select_options(build_subscription_number_options(1, 31, ""), state.schedule_day) + '</select> 日,</span><span class="submgr-schedule-interval"><select id="submgr_profile_schedule_interval_value">' + render_subscription_select_options(build_subscription_number_options(1, 30, ""), state.schedule_interval_value) + '</select> <select id="submgr_profile_schedule_interval_unit" onchange="toggle_subscription_schedule_fields()">' + render_subscription_select_options(option_rebip || [["1", "分钟"], ["2", "小时"], ["3", "天"]], state.schedule_interval_unit) + '</select></span><span class="submgr-schedule-custom">每天 <input type="text" id="submgr_profile_schedule_custom_hours" value="' + htmlEscape(state.schedule_custom_hours) + '" placeholder="3,8,12" title="填写说明：此处填写0-23之间任意小时；多个小时用英文逗号分隔，如：当天的3点、8点、12点则填入：3,8,12"> 时</span><span class="submgr-schedule-time"><span class="submgr-schedule-time-prefix">在 </span><select id="submgr_profile_schedule_hour">' + render_subscription_select_options(build_subscription_number_options(0, 23, ""), state.schedule_hour) + '</select> 时</span><span class="submgr-schedule-minute"><select id="submgr_profile_schedule_minute">' + render_subscription_select_options(build_subscription_number_options(0, 59, ""), state.schedule_minute) + '</select><span class="submgr-schedule-minute-tail"> 分更新</span></span></div></div></div>';
 	html += '</div>';
 	if (subscribeProfileEditorLayerIndex !== null && typeof layer != "undefined" && layer.close) {
@@ -6209,6 +6210,7 @@ function validate_subscription_custom_hours() {
 	return true;
 }
 function save_subscription_profile_from_editor(syncAfter) {
+	if (!validate_hy2_bandwidth("submgr_profile")) return false;
 	var payload = get_subscription_profile_editor_payload();
 	var duplicated = null;
 	var originalProfile = payload.id ? (subscribeProfileMap[payload.id] || null) : null;
@@ -7117,6 +7119,7 @@ function save() {
 	}
 	saveMainPanelNode = should_save_main_panel_node(node_sel);
 	var node_type = get_node_type(node_sel);
+	if (saveMainPanelNode && node_type == "8" && !validate_hy2_bandwidth("ss_basic")) return false;
 	submit_flag="1";
 	if (E("ss_basic_mode") && E("ss_basic_mode").value == "7") {
 		if (node_sel && !is_shunt_supported_node(node_sel)) {
@@ -9062,6 +9065,7 @@ function tabclickhandler(_type) {
 }
 
 function add_ss_node_conf(flag) {
+	if (flag == "hysteria2" && !validate_hy2_bandwidth("ss_node_table")) return false;
 	var ns = {};
 	var p = "ssconf_basic";
 	var node_id = get_next_node_id();
@@ -9850,6 +9854,7 @@ function edit_conf_table(o) {
 	$('#add_fancyss_node_title').html("修改节点");
 }
 function edit_ss_node_conf(flag) {
+	if (flag == "hysteria2" && !validate_hy2_bandwidth("ss_node_table")) return false;
 	var ns = {};
 	var p = "ssconf_basic";
 	if (flag == 'shadowsocks') {
@@ -10069,7 +10074,9 @@ function edit_ss_node_conf(flag) {
 			E("ss_node_table_hy2_pcs").value = "";
 			E("ss_node_table_hy2_vcn").value = "";
 			E("ss_node_table_hy2_ai").checked = true;
-			E("ss_node_table_hy2_cg").value = "brutal";
+			E("ss_node_table_hy2_up").value = "";
+			E("ss_node_table_hy2_dl").value = "";
+			E("ss_node_table_hy2_cg").value = "";
 			// refresh panel
 			refresh_node_panel(function() {
 				set_node_table_scroll_top(nodeTableScrollTop);
@@ -12219,6 +12226,23 @@ function build_hy2_standard_link(c) {
 		uri += "#" + encodeURIComponent(c["name"]);
 	}
 	return uri;
+}
+function validate_hy2_bandwidth(prefix) {
+	var up = E(prefix + "_hy2_up");
+	var down = E(prefix + "_hy2_dl");
+	up.value = $.trim(up.value);
+	down.value = $.trim(down.value);
+	if (Boolean(up.value) != Boolean(down.value)) {
+		alert("请同时填写最大上行和最大下行，或将两项留空以使用 BBR 自动调速。");
+		(up.value ? down : up).focus();
+		return false;
+	}
+	if (/[^0-9]/.test(up.value) || /[^0-9]/.test(down.value)) {
+		alert("带宽请填写整数，单位为 Mbps。");
+		(/[^0-9]/.test(up.value) ? up : down).focus();
+		return false;
+	}
+	return true;
 }
 function normalize_anytls_pin(value) { //fancyss-full
 	if (value == null || value === "") return ""; //fancyss-full
@@ -16919,8 +16943,8 @@ function toggleKeyMask(o, show){
 																		{ title: '服务器', data:{show:'hy2_on'}, id:'ss_node_table_hy2_server', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px'},
 																		{ title: '端口', data:{show:'hy2_on'}, id:'ss_node_table_hy2_port', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', value: "443"},
 																		{ title: '认证密码', data:{show:'hy2_on'}, id:'ss_node_table_hy2_pass', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px'},
-																		{ title: '最大上行（mbps）', data:{show:'hy2_on'}, id:'ss_node_table_hy2_up', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', value: ""},
-																		{ title: '最大下行（mbps）', data:{show:'hy2_on'}, id:'ss_node_table_hy2_dl', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', value: ""},
+																		{ title: '最大上行（Mbps）', data:{show:'hy2_on'}, id:'ss_node_table_hy2_up', type:'text', ph:'两项留空，BBR 自动调速', attrib:'inputmode="numeric"', class:'hy2_elem', maxlen:'300', style:'width:400px', value: ""},
+																		{ title: '最大下行（Mbps）', data:{show:'hy2_on'}, id:'ss_node_table_hy2_dl', type:'text', ph:'两项留空，BBR 自动调速', attrib:'inputmode="numeric"', class:'hy2_elem', maxlen:'300', style:'width:400px', value: ""},
 																		{ title: 'tcp fast open', data:{show:'hy2_on'}, id:'ss_node_table_hy2_tfo', type:'checkbox', class:'hy2_elem', value: "false"},
 																		{ title: '混淆类型', data:{show:'hy2_on'}, id:'ss_node_table_hy2_obfs', type:'select', class:'hy2_elem', func:'v', options:option_hy2_obfs, maxlen:'300', style:'width:412px', value: "0"},
 																		{ title: '混淆密码', data:{show:'hy2_on hy2_obfs_on'}, id:'ss_node_table_hy2_obfs_pass', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px'},
@@ -16928,7 +16952,7 @@ function toggleKeyMask(o, show){
 																		{ title: '允许不安全', data:{show:'hy2_on'}, id:'ss_node_table_hy2_ai', type:'checkbox', func:'v', class:'hy2_elem', value: "false", suffix: render_allow_insecure_notice('hy2_on hy2_ai_on')},
 																		{ title: 'pinnedPeerCertSha256', data:{show:'hy2_on hy2_ai_off'}, id:'ss_node_table_hy2_pcs', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', ph:'没有请留空'},
 																		{ title: 'verifyPeerCertByName', data:{show:'hy2_on hy2_ai_off'}, id:'ss_node_table_hy2_vcn', type:'text', class:'hy2_elem', maxlen:'300', style:'width:400px', ph:'没有请留空'},
-																		{ title: 'congestion', data:{show:'hy2_on'}, id:'ss_node_table_hy2_cg', type:'select', class:'hy2_elem', func:'v', options:option_hy2_cg, maxlen:'300', style:'width:412px', value: "brutal"},
+																		{ title: '拥塞控制（手填带宽时生效）', data:{show:'hy2_on'}, id:'ss_node_table_hy2_cg', type:'select', class:'hy2_elem', func:'v', options:option_hy2_node_cg, maxlen:'300', style:'width:412px', value: ""},
 																	]);
 																</script>
 																</table>
@@ -17043,8 +17067,8 @@ function toggleKeyMask(o, show){
 															{ title: '服务器', id:'ss_basic_hy2_server', data:{show:'hy2_on'}, type:'text', maxlen:'300'},
 															{ title: '端口', id:'ss_basic_hy2_port', data:{show:'hy2_on'}, type:'text', maxlen:'300'},
 															{ title: '认证密码', id:'ss_basic_hy2_pass', data:{show:'hy2_on'}, type:'text', maxlen:'300'},
-															{ title: '最大上行（mbps）', id:'ss_basic_hy2_up', data:{show:'hy2_on'}, type:'text', maxlen:'300'},
-															{ title: '最大下行（mbps）', id:'ss_basic_hy2_dl', data:{show:'hy2_on'}, type:'text', maxlen:'300'},
+															{ title: '最大上行（Mbps）', id:'ss_basic_hy2_up', data:{show:'hy2_on'}, type:'text', ph:'两项留空，BBR 自动调速', attrib:'inputmode="numeric"', maxlen:'300'},
+															{ title: '最大下行（Mbps）', id:'ss_basic_hy2_dl', data:{show:'hy2_on'}, type:'text', ph:'两项留空，BBR 自动调速', attrib:'inputmode="numeric"', maxlen:'300'},
 															{ title: 'tcp fast open', id:'ss_basic_hy2_tfo', data:{show:'hy2_on'}, type:'checkbox'},
 															{ title: '混淆类型', id:'ss_basic_hy2_obfs', data:{show:'hy2_on'}, type:'select', func:'v', options:option_hy2_obfs, maxlen:'300', value: "0"},
 															{ title: '混淆密码', id:'ss_basic_hy2_obfs_pass', data:{show:'hy2_on hy2_obfs_on'}, type:'text', maxlen:'300'},
@@ -17052,7 +17076,7 @@ function toggleKeyMask(o, show){
 															{ title: '允许不安全', id:'ss_basic_hy2_ai', data:{show:'hy2_on'}, type:'checkbox', func:'v', suffix: render_allow_insecure_notice('hy2_on hy2_ai_on')},
 															{ title: 'pinnedPeerCertSha256', id:'ss_basic_hy2_pcs', data:{show:'hy2_on hy2_ai_off'}, type:'text', style:'width:440px', ph:'没有请留空'},
 															{ title: 'verifyPeerCertByName', id:'ss_basic_hy2_vcn', data:{show:'hy2_on hy2_ai_off'}, type:'text', ph:'没有请留空'},
-															{ title: 'congestion', id:'ss_basic_hy2_cg', data:{show:'hy2_on'}, type:'select', func:'v', options:option_hy2_cg, maxlen:'300', value: "brutal"},
+															{ title: '拥塞控制（手填带宽时生效）', id:'ss_basic_hy2_cg', data:{show:'hy2_on'}, type:'select', func:'v', options:option_hy2_node_cg, maxlen:'300', value: ""},
 														]);
 													</script>
 												</table>

@@ -3608,9 +3608,9 @@ get_hy2_udphop_port(){
 
 get_hy2_quic_params(){
 	local _port="$1"
-	local _congestion="$(get_value_congestion ${ss_basic_hy2_cg})"
-	local _brutal_up="$(get_value_speed ${ss_basic_hy2_up})"
-	local _brutal_down="$(get_value_speed ${ss_basic_hy2_dl})"
+	local _congestion="$(get_value_congestion "${ss_basic_hy2_cg}")"
+	local _brutal_up="$(get_value_speed "${ss_basic_hy2_up}")"
+	local _brutal_down="$(get_value_speed "${ss_basic_hy2_dl}")"
 	local _hop_ports="$(get_hy2_udphop_port "${_port}")"
 	local _need_comma=""
 
@@ -4846,6 +4846,17 @@ creat_hy2_json(){
 	fi
 
 	# hysteria2协议由xray来运行
+	if [ -z "${ss_basic_hy2_up}" ] && [ -z "${ss_basic_hy2_dl}" ]; then
+		echo_date "HY2 上下行带宽均留空，使用 BBR 自动调速。"
+	elif [ -z "${ss_basic_hy2_up}" ] || [ -z "${ss_basic_hy2_dl}" ]; then
+		echo_date "HY2 手动带宽需要同时填写上行和下行。两项留空可使用 BBR 自动调速。"
+		close_in_five
+	elif [ "$(number_test "${ss_basic_hy2_up}")" != "0" ] || [ "$(number_test "${ss_basic_hy2_dl}")" != "0" ]; then
+		echo_date "HY2 带宽请输入整数，单位为 Mbps。"
+		close_in_five
+	else
+		echo_date "HY2 手动带宽为上行 ${ss_basic_hy2_up} Mbps、下行 ${ss_basic_hy2_dl} Mbps，拥塞算法为 ${ss_basic_hy2_cg:-brutal}。"
+	fi
 	rm -rf "${HY2_CONFIG_TEMP}"
 	rm -rf "${HY2_CONFIG_FILE}"
 	
@@ -4903,40 +4914,6 @@ creat_hy2_json(){
 		ss_basic_hy2_sni="${ss_basic_hy2_sni}"
 	fi
 
-	# 避免用户输入单位，检测下是否是纯数值
-	if [ $(number_test ${ss_basic_hy2_up}) != "0" ];then
-		echo_date "错误！当前hysteria2节点上行速度设置不正确，请输入纯数字！"
-		close_in_five
-	fi
-	if [ $(number_test ${ss_basic_hy2_dl}) != "0" ];then
-		echo_date "错误！当前hysteria2节点下行速度设置不正确，请输入纯数字！"
-		close_in_five
-	fi
-
-	# 默认情况：有 up/down 时 brutal，无 up/down 时 bbr: https://github.com/XTLS/Xray-core/issues/5546
-	if [ -n "${ss_basic_hy2_up}" -a -z "${ss_basic_hy2_dl}" ]; then
-		echo_date "错误！当前hysteria2节点设置了上行速度未设置下行！请更正！"
-		close_in_five
-	elif [ -z "${ss_basic_hy2_up}" -a -n "${ss_basic_hy2_dl}" ]; then
-		echo_date "错误！当前hysteria2节点设置了下行速度未设置下行！请更正！"
-		close_in_five
-	elif [ -z "${ss_basic_hy2_up}" -a -z "${ss_basic_hy2_dl}" ]; then
-		# 未设置上下行可以允许，但是congestion必须设置为bbr，设置逻辑在：get_value_congestion
-		if [ -z "${ss_basic_hy2_cg}" ];then
-			echo_date "提醒！hysteria2协议未设置上行和下行速度，拥塞算法将采用：bbr！"
-		else
-			echo_date "提醒！hysteria2协议未设置上行和下行速度，拥塞算法将采用：bbr，而不是你设置的：${ss_basic_hy2_cg}"
-		fi
-	elif [ -n "${ss_basic_hy2_up}" -a -n "${ss_basic_hy2_dl}" ]; then
-		if [ -z "${ss_basic_hy2_cg}" ];then
-			# 之前的版本没有开放此选项，帮用户设置为brutal
-			echo_date "hysteria2协议拥塞算法将采用有上下行情况下的默认设置：brutal"
-		else
-			# 上下行都设置了且正确，此时可以使用用户选择的congestion
-			echo_date "hysteria2协议拥塞算法将采用你设置的：${ss_basic_hy2_cg}"
-		fi
-	fi
-	
 	# outbounds area
 	cat >>"${HY2_CONFIG_TEMP}" <<-EOF
 		"outbounds": [
