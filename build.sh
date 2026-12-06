@@ -89,7 +89,11 @@ sync_binary(){
 		local version=$(cat ${CURR_PATH}/binaries/${BIN}/${VERSION_FLAG})
 		echo ">>> start to copy latest ${BIN}, version: ${version}"
 		cp -rf ${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_arm64 ${CURR_PATH}/fancyss/bin-mtk/${BIN}
-		cp -rf ${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_arm64 ${CURR_PATH}/fancyss/bin-hnd_v8/${BIN}
+		local hnd_v8_core="${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_arm64"
+		if [ "${BIN}" = xray ] && [ -f "${CURR_PATH}/binaries/xray/hnd_v8/${version}/xray_arm64" ]; then
+			hnd_v8_core="${CURR_PATH}/binaries/xray/hnd_v8/${version}/xray_arm64"
+		fi
+		cp -f "${hnd_v8_core}" "${CURR_PATH}/fancyss/bin-hnd_v8/${BIN}"
 		cp -rf ${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_armv7 ${CURR_PATH}/fancyss/bin-ipq32/${BIN}
 		cp -rf ${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_armv7 ${CURR_PATH}/fancyss/bin-hnd/${BIN}
 		cp -rf ${CURR_PATH}/binaries/${BIN}/${version}/${BIN}_armv7 ${CURR_PATH}/fancyss/bin-qca/${BIN}

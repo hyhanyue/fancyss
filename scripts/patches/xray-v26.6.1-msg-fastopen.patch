@@ -1,0 +1,387 @@
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+index ab7d7ab..c685b49 100644
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -699,6 +699,7 @@ func UnwrapRawConn(conn net.Conn) (net.Conn, stats.Counter, stats.Counter) {
+ 			}
+ 		}
+ 
++		conn = internet.UnwrapLegacyTLSFastOpen(conn)
+ 		conn = finalmask.UnwrapTcpMask(conn)
+ 
+ 		if pc, ok := conn.(*proxyproto.Conn); ok {
+diff --git a/transport/internet/dialer.go b/transport/internet/dialer.go
+index 475d0ff..aa21993 100644
+--- a/transport/internet/dialer.go
++++ b/transport/internet/dialer.go
+@@ -224,6 +224,15 @@ func checkAddressPortStrategy(ctx context.Context, dest net.Destination, sockopt
+ 
+ // DialSystem calls system dialer to create a network connection.
+ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
++	return dialSystem(ctx, dest, sockopt, false)
++}
++
++// DialSystemTLS is used when the direct TCP transport starts with a TLS ClientHello.
++func DialSystemTLS(ctx context.Context, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
++	return dialSystem(ctx, dest, sockopt, true)
++}
++
++func dialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig, firstWriteIsTLS bool) (net.Conn, error) {
+ 	var src net.Address
+ 	outbounds := session.OutboundsFromContext(ctx)
+ 	var outboundName string
+@@ -278,6 +287,13 @@ func DialSystem(ctx context.Context, dest net.Destination, sockopt *SocketConfig
+ 		return redirect(ctx, dest, sockopt.DialerProxy, h), nil
+ 	}
+ 
++	// Racing, proxied and custom dialers keep their existing connection semantics.
++	if firstWriteIsTLS && outboundName == "vless" && dest.Network == net.Network_TCP &&
++		dest.Address.Family().IsIP() && sockopt.ParseTFOValue() > 0 && !sockopt.TcpMptcp {
++		if d, ok := effectiveSystemDialer.(*DefaultSystemDialer); ok {
++			return d.dial(ctx, src, dest, sockopt, true)
++		}
++	}
+ 	return effectiveSystemDialer.Dial(ctx, src, dest, sockopt)
+ }
+ 
+diff --git a/transport/internet/sockopt_linux.go b/transport/internet/sockopt_linux.go
+index bf10035..fbd1c6b 100644
+--- a/transport/internet/sockopt_linux.go
++++ b/transport/internet/sockopt_linux.go
+@@ -32,7 +32,7 @@ func applyOutboundSocketOptions(network string, address string, fd uintptr, conf
+ 			tfo = 1
+ 		}
+ 		if tfo >= 0 {
+-			if err := syscall.SetsockoptInt(int(fd), syscall.SOL_TCP, unix.TCP_FASTOPEN_CONNECT, tfo); err != nil {
++			if err := syscall.SetsockoptInt(int(fd), syscall.SOL_TCP, unix.TCP_FASTOPEN_CONNECT, tfo); err != nil && err != unix.ENOPROTOOPT {
+ 				return errors.New("failed to set TCP_FASTOPEN_CONNECT", tfo).Base(err)
+ 			}
+ 		}
+diff --git a/transport/internet/system_dialer.go b/transport/internet/system_dialer.go
+index 05adc77..c6eb569 100644
+--- a/transport/internet/system_dialer.go
++++ b/transport/internet/system_dialer.go
+@@ -47,6 +47,10 @@ func resolveSrcAddr(network net.Network, src net.Address) net.Addr {
+ }
+ 
+ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig) (net.Conn, error) {
++	return d.dial(ctx, src, dest, sockopt, false)
++}
++
++func (d *DefaultSystemDialer) dial(ctx context.Context, src net.Address, dest net.Destination, sockopt *SocketConfig, firstWriteIsTLS bool) (net.Conn, error) {
+ 	errors.LogDebug(ctx, "dialing to "+dest.String())
+ 
+ 	if dest.Network == net.Network_UDP {
+@@ -135,6 +139,13 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
+ 		}
+ 	}
+ 
++	// net.Dialer binds an explicit source address after Control, so keep the
++	// ordinary path when a source address was configured.
++	if firstWriteIsTLS && dialer.LocalAddr == nil {
++		if conn := legacyTLSFastOpen(ctx, dialer, dest); conn != nil {
++			return conn, nil
++		}
++	}
+ 	return dialer.DialContext(ctx, dest.Network.SystemString(), dest.NetAddr())
+ }
+ 
+diff --git a/transport/internet/tcp/dialer.go b/transport/internet/tcp/dialer.go
+index 92fa755..4a98fa1 100644
+--- a/transport/internet/tcp/dialer.go
++++ b/transport/internet/tcp/dialer.go
+@@ -19,7 +19,11 @@ import (
+ // Dial dials a new TCP connection to the given destination.
+ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+ 	errors.LogInfo(ctx, "dialing TCP to ", dest)
+-	conn, err := internet.DialSystem(ctx, dest, streamSettings.SocketSettings)
++	dial := internet.DialSystem
++	if tls.ConfigFromStreamSettings(streamSettings) != nil && streamSettings.TcpmaskManager == nil {
++		dial = internet.DialSystemTLS
++	}
++	conn, err := dial(ctx, dest, streamSettings.SocketSettings)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/transport/internet/tls_fastopen_linux.go b/transport/internet/tls_fastopen_linux.go
+new file mode 100644
+index 0000000..d8f621c
+--- /dev/null
++++ b/transport/internet/tls_fastopen_linux.go
+@@ -0,0 +1,185 @@
++package internet
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync"
++	"syscall"
++	"time"
++
++	xnet "github.com/xtls/xray-core/common/net"
++	"golang.org/x/sys/unix"
++)
++
++// Merlin 4.1 has MSG_FASTOPEN but lacks the newer TCP_FASTOPEN_CONNECT option.
++func lacksFastOpenConnect(family int) bool {
++	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, unix.IPPROTO_TCP)
++	if err != nil {
++		return false
++	}
++	defer unix.Close(fd)
++	return unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_CONNECT, 1) == unix.ENOPROTOOPT
++}
++
++var (
++	legacyFastOpen4 = sync.OnceValue(func() bool { return lacksFastOpenConnect(unix.AF_INET) })
++	legacyFastOpen6 = sync.OnceValue(func() bool { return lacksFastOpenConnect(unix.AF_INET6) })
++)
++
++func legacyTLSFastOpen(ctx context.Context, dialer *net.Dialer, dest xnet.Destination) net.Conn {
++	addr := &net.TCPAddr{IP: dest.Address.IP(), Port: int(dest.Port)}
++	var peer unix.Sockaddr
++	var network string
++	if ip := addr.IP.To4(); ip != nil {
++		if !legacyFastOpen4() {
++			return nil
++		}
++		peer = &unix.SockaddrInet4{Port: addr.Port, Addr: [4]byte(ip)}
++		network = "tcp4"
++	} else {
++		if !legacyFastOpen6() {
++			return nil
++		}
++		peer = &unix.SockaddrInet6{Port: addr.Port, Addr: [16]byte(addr.IP.To16())}
++		network = "tcp6"
++	}
++	return newTLSHelloConn(ctx, dialer, network, addr, peer)
++}
++
++// The TLS client is the only consumer until HandshakeContext finishes. Its first
++// Write supplies the ClientHello. Ordinary TCP still works without a TFO cookie.
++type tlsHelloConn struct {
++	ctx     context.Context
++	cancel  context.CancelFunc
++	dialer  *net.Dialer
++	network string
++	peer    unix.Sockaddr
++	remote  *net.TCPAddr
++	once    sync.Once
++	ready   chan struct{}
++	conn    net.Conn
++	err     error
++}
++
++func newTLSHelloConn(ctx context.Context, d *net.Dialer, network string, remote *net.TCPAddr, peer unix.Sockaddr) *tlsHelloConn {
++	ctx, cancel := context.WithCancel(ctx)
++	return &tlsHelloConn{ctx: ctx, cancel: cancel, dialer: d, network: network, remote: remote, peer: peer, ready: make(chan struct{})}
++}
++
++func (c *tlsHelloConn) connect(hello []byte) (sent int, err error) {
++	c.once.Do(func() {
++		defer close(c.ready)
++		defer c.cancel()
++		if len(hello) != 0 {
++			originalControl := c.dialer.Control
++			c.dialer.Control = func(network, addr string, raw syscall.RawConn) error {
++				if originalControl != nil {
++					if err := originalControl(network, addr, raw); err != nil {
++						return err
++					}
++				}
++				if sent > 0 {
++					return errors.New("cannot retry a partially sent TLS ClientHello")
++				}
++				var sendErr error
++				err := raw.Control(func(fd uintptr) {
++					n, e := unix.SendmsgN(int(fd), hello, nil, c.peer, unix.MSG_FASTOPEN|unix.MSG_NOSIGNAL)
++					switch e {
++					case nil:
++						sent = n
++					case unix.EINPROGRESS, unix.EAGAIN, unix.EINTR, unix.EOPNOTSUPP, unix.EPIPE, unix.ENOPROTOOPT:
++						// No early bytes accepted. DialContext completes the connection,
++						// then Write sends the complete ClientHello on the same socket.
++					default:
++						sendErr = e
++					}
++				})
++				if err != nil {
++					return err
++				}
++				return sendErr
++			}
++		}
++		c.conn, c.err = c.dialer.DialContext(c.ctx, c.network, c.remote.String())
++		// The controller above captures hello. Never retain handshake buffers
++		// or a dialer's closure for the lifetime of an established connection.
++		c.dialer = nil
++	})
++	return sent, c.err
++}
++
++func (c *tlsHelloConn) Write(p []byte) (int, error) {
++	sent, err := c.connect(p)
++	if err != nil || sent == len(p) {
++		return sent, err
++	}
++	n, err := c.conn.Write(p[sent:])
++	return sent + n, err
++}
++
++func (c *tlsHelloConn) Read(p []byte) (int, error) {
++	if _, err := c.connect(nil); err != nil {
++		return 0, err
++	}
++	return c.conn.Read(p)
++}
++
++func (c *tlsHelloConn) Close() error {
++	c.cancel()
++	c.once.Do(func() {
++		c.err = net.ErrClosed
++		close(c.ready)
++	})
++	if c.conn != nil {
++		return c.conn.Close()
++	}
++	return nil
++}
++
++func (c *tlsHelloConn) RemoteAddr() net.Addr { return c.remote }
++func (c *tlsHelloConn) LocalAddr() net.Addr {
++	select {
++	case <-c.ready:
++		if c.conn != nil {
++			return c.conn.LocalAddr()
++		}
++	default:
++	}
++	return &net.TCPAddr{}
++}
++
++// Only the TLS handshaker can call these before the first write. If it does,
++// honor the socket operation with an ordinary connection.
++func (c *tlsHelloConn) SetDeadline(t time.Time) error {
++	if _, err := c.connect(nil); err != nil {
++		return err
++	}
++	return c.conn.SetDeadline(t)
++}
++func (c *tlsHelloConn) SetReadDeadline(t time.Time) error {
++	if _, err := c.connect(nil); err != nil {
++		return err
++	}
++	return c.conn.SetReadDeadline(t)
++}
++func (c *tlsHelloConn) SetWriteDeadline(t time.Time) error {
++	if _, err := c.connect(nil); err != nil {
++		return err
++	}
++	return c.conn.SetWriteDeadline(t)
++}
++
++// UnwrapLegacyTLSFastOpen preserves VLESS Vision's raw TCP splice path.
++func UnwrapLegacyTLSFastOpen(conn net.Conn) net.Conn {
++	if c, ok := conn.(*tlsHelloConn); ok {
++		select {
++		case <-c.ready:
++			if c.conn != nil {
++				return c.conn
++			}
++		default:
++		}
++	}
++	return conn
++}
+diff --git a/transport/internet/tls_fastopen_linux_test.go b/transport/internet/tls_fastopen_linux_test.go
+new file mode 100644
+index 0000000..79a662f
+--- /dev/null
++++ b/transport/internet/tls_fastopen_linux_test.go
+@@ -0,0 +1,66 @@
++package internet
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++// Exercise the old API even when the build machine also supports the modern one.
++func TestLegacyTLSFastOpenFirstWrite(t *testing.T) {
++	l, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	remote := l.Addr().(*net.TCPAddr)
++	peer := &unix.SockaddrInet4{Port: remote.Port, Addr: [4]byte{127, 0, 0, 1}}
++	result := make(chan error, 1)
++	go func() {
++		c, err := l.Accept()
++		if err == nil {
++			defer c.Close()
++			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
++			var b []byte
++			b, err = io.ReadAll(c)
++			if err == nil && string(b) != "clienthellonext" {
++				err = errors.New("first or subsequent bytes lost or duplicated")
++			}
++		}
++		result <- err
++	}()
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	c := newTLSHelloConn(ctx, &net.Dialer{}, "tcp4", remote, peer)
++	defer c.Close()
++	for _, str := range []string{"clienthello", "next"} {
++		if n, err := c.Write([]byte(str)); err != nil || n != len(str) {
++			t.Fatalf("write = %d, %v", n, err)
++		}
++	}
++	raw, ok := UnwrapLegacyTLSFastOpen(c).(*net.TCPConn)
++	if !ok {
++		t.Fatal("Vision needs the connected TCP socket")
++	}
++	if err := raw.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	if err := <-result; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestLegacyTLSFastOpenCloseBeforeHandshake(t *testing.T) {
++	c := newTLSHelloConn(context.Background(), &net.Dialer{}, "tcp4", &net.TCPAddr{}, nil)
++	if err := c.Close(); err != nil {
++		t.Fatal(err)
++	}
++	if n, err := c.Write([]byte{1}); n != 0 || !errors.Is(err, net.ErrClosed) {
++		t.Fatalf("write = %d, %v", n, err)
++	}
++}
+diff --git a/transport/internet/tls_fastopen_other.go b/transport/internet/tls_fastopen_other.go
+new file mode 100644
+index 0000000..fd3b9ec
+--- /dev/null
++++ b/transport/internet/tls_fastopen_other.go
+@@ -0,0 +1,13 @@
++//go:build !linux
++
++package internet
++
++import (
++	"context"
++	"net"
++
++	xnet "github.com/xtls/xray-core/common/net"
++)
++
++func legacyTLSFastOpen(context.Context, *net.Dialer, xnet.Destination) net.Conn { return nil }
++func UnwrapLegacyTLSFastOpen(conn net.Conn) net.Conn                            { return conn }
